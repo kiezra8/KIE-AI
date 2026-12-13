@@ -1,0 +1,114 @@
+import { useState } from 'react';
+import { Icon, I } from './icons.jsx';
+import { VOICES } from './profile.js';
+import { Speaker } from './voice.js';
+
+/** Personalisation, memory, voice and data settings. Everything here is stored on this device. */
+export default function Settings({ profile, memories, user, syncing, onSave, onMemories, onDeleteAllChats, onSignIn, onSignOut, onSyncNow, onClose }) {
+  const [p, setP] = useState(profile);
+  const [tab, setTab] = useState('you');
+  const set = (k) => (e) => setP({ ...p, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value });
+
+  function save() { onSave(p); onClose(); }
+  function preview() {
+    Speaker.unlock();
+    const s = new Speaker({ style: p.voiceStyle, voice: p.voice });
+    s.end(`Hi${p.name ? ' ' + p.name : ''}! This is how I'll sound when we talk.`);
+  }
+
+  return (
+    <div className="modal-bg" onClick={onClose}>
+      <div className="modal settings" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head"><h2>Settings</h2><button className="icon-btn" onClick={onClose}><Icon d={I.close} /></button></div>
+        <div className="tabs">
+          {[['you', 'You'], ['memory', 'Memory'], ['voice', 'Voice'], ['account', 'Backup'], ['data', 'Data']].map(([id, label]) => (
+            <button key={id} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>{label}</button>
+          ))}
+        </div>
+
+        <div className="tab-body">
+          {tab === 'you' && <>
+            <label>What should KIE call you?<input value={p.name} onChange={set('name')} placeholder="Your name" maxLength={40} /></label>
+            <label>What should KIE know about you?
+              <textarea rows={4} value={p.about} onChange={set('about')} maxLength={1500}
+                placeholder="e.g. I'm a student in Kampala, I run a small online shop, I'm learning to code…" /></label>
+            <label>How should KIE respond?
+              <textarea rows={3} value={p.style} onChange={set('style')} maxLength={1000}
+                placeholder="e.g. Be short and direct. Use simple English. Be funny sometimes." /></label>
+          </>}
+
+          {tab === 'memory' && <>
+            <label className="switch"><input type="checkbox" checked={p.memoryOn} onChange={set('memoryOn')} />
+              <span><b>Learn from my chats</b><small>KIE remembers useful things you mention (your name, work, goals, likes) and uses them in later chats.</small></span></label>
+            <label className="switch"><input type="checkbox" checked={p.pastChats} onChange={set('pastChats')} />
+              <span><b>Look at my earlier chats</b><small>When you ask about something you've talked about before, KIE uses those chats to answer.</small></span></label>
+            <div className="mem-list">
+              {memories.length === 0 && <p className="muted">Nothing remembered yet. Chat a bit, or tell KIE "remember that…".</p>}
+              {memories.map((m) => (
+                <div key={m.id} className="mem-item">
+                  <span>{m.text}</span>
+                  <button className="icon-btn small" title="Forget this" onClick={() => onMemories(memories.filter((x) => x.id !== m.id))}><Icon d={I.trash} size={15} /></button>
+                </div>
+              ))}
+            </div>
+            {memories.length > 0 && <button className="danger-link" onClick={() => confirm('Forget everything KIE remembers about you?') && onMemories([])}>Forget all memories</button>}
+          </>}
+
+          {tab === 'voice' && <>
+            <label>Voice quality
+              <select value={p.voiceStyle} onChange={set('voiceStyle')}>
+                <option value="natural">Natural (human-like voice, needs internet)</option>
+                <option value="fast">Fast (your phone's built-in voice, instant)</option>
+              </select></label>
+            {p.voiceStyle === 'natural' && <label>Voice
+              <select value={p.voice} onChange={set('voice')}>{VOICES.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}</select></label>}
+            <button className="secondary" onClick={preview}>▶ Hear a sample</button>
+            <p className="muted">Tap the <b>voice</b> button next to the message box to talk with KIE hands-free, or 🎤 to dictate a message.</p>
+          </>}
+
+          {tab === 'account' && <Account user={user} syncing={syncing} onSignIn={onSignIn} onSignOut={onSignOut} onSyncNow={onSyncNow} />}
+
+          {tab === 'data' && <>
+            <p className="muted">🔒 Your chats, profile and memories are stored on this device. If you sign in under <b>Backup</b>, a private copy is also kept in your own cloud database (only your account can read it). They're sent to the AI only as part of your own questions.</p>
+            <button className="danger" onClick={() => confirm('Delete ALL chats on this device? This cannot be undone.') && onDeleteAllChats()}>Delete all chats</button>
+          </>}
+        </div>
+
+        <button className="primary" onClick={save}>Save</button>
+      </div>
+    </div>
+  );
+}
+
+/** Sign in to back up chats, profile and memories to the cloud and use them on all your devices. */
+function Account({ user, syncing, onSignIn, onSignOut, onSyncNow }) {
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [msg, setMsg] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function go(create) {
+    if (!email.includes('@') || password.length < 6) { setMsg('Enter your email and a password of at least 6 characters.'); return; }
+    setBusy(true); setMsg('');
+    try { setMsg(await onSignIn(email.trim(), password, create)); } catch (e) { setMsg(e.message); }
+    setBusy(false);
+  }
+
+  if (user) {
+    const status = syncing === 'syncing' ? '⏳ Syncing…' : syncing === 'synced' ? '✅ Everything is backed up' : syncing ? '⚠️ ' + syncing : '';
+    return <>
+      <p className="muted">☁️ Signed in as <b>{user.email}</b>. Your chats, profile and memories are backed up and appear on every device where you sign in.</p>
+      {status && <p className="muted">{status}</p>}
+      <button className="secondary" onClick={onSyncNow}>Sync now</button>
+      <button className="danger-link" onClick={onSignOut}>Sign out</button>
+    </>;
+  }
+  return <>
+    <p className="muted">Optional: sign in to back up your chats, profile and memories, and get them on your other devices. Without an account, everything stays on this device only.</p>
+    <label>Email<input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" /></label>
+    <label>Password<input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 6 characters" /></label>
+    {msg && <p className="muted">{msg}</p>}
+    <button className="primary" disabled={busy} onClick={() => go(false)}>{busy ? 'Please wait…' : 'Sign in'}</button>
+    <button className="secondary" disabled={busy} onClick={() => go(true)}>Create account</button>
+  </>;
+}

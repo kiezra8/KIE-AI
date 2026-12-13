@@ -4,7 +4,10 @@ A free, fast, ChatGPT-style AI chat app. Built with React + Vite and hosted free
 
 - 💬 Streaming answers with formatting, code blocks and copy buttons
 - ⚡ Fast: Groq answers first; if its free limit runs out, KIE switches to Gemini (then OpenRouter, Mistral) automatically
-- 🔒 Your chats are saved **only on your device** (in the browser's storage), never on a server
+- 🔒 Your chats are saved **on your device** (in the browser's storage). They go to a server only if you turn on Supabase backup
+- 🎙️ Voice: tap the voice button to talk hands-free (KIE answers out loud), or 🎤 to dictate
+- 🧠 Personal: tell KIE about yourself (Settings → You). It also remembers facts from your chats and looks at earlier chats when relevant
+- ☁️ Optional backup & sync with Supabase (Settings → Backup), private to your account
 - 📱 Installable app (PWA) for phone and PC. It opens even offline, with all your saved chats
 
 ## Put it online (Cloudflare Pages)
@@ -21,6 +24,14 @@ Run `deploy.bat` again whenever you change the app.
 **Using GitHub instead?** In Cloudflare: **Workers & Pages → your project → Settings → Build**:
 framework preset **None** (or Vite), build command **`npm run build`**, build output directory **`dist`**.
 Add `GROQ_API_KEY` and `GEMINI_API_KEY` under **Settings → Variables and Secrets** (type: Secret), then redeploy.
+
+## Supabase backup (one-time setup)
+
+1. Supabase dashboard → **SQL Editor** → **New query** → paste everything from [`supabase.sql`](supabase.sql) → **Run**.
+2. **Authentication → URL Configuration** → set **Site URL** to `https://kie-ai.pages.dev` (so the email confirmation link opens the app).
+3. In the app: **Settings → Backup → Create account**, confirm the email, then **Sign in**.
+
+The project address and public anon key are in `src/sync.js`. Row Level Security means each account can only read its own data.
 
 ## Install it on your phone
 

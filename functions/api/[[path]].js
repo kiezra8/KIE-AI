@@ -1,4 +1,5 @@
-/* KIE AI backend: a Cloudflare Pages Function that answers /api/chat.
+/* KIE AI backend: a Cloudflare Pages Function for /api/chat, /api/transcribe (speech → text) and
+ * /api/speech (text → natural voice).
  *
  * It holds the secret API keys and tries the AI providers in order (Groq → Gemini → OpenRouter → Mistral),
  * moving to the next one automatically when a free limit runs out. Chats themselves are never stored here:
@@ -8,6 +9,7 @@
  *   GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, MISTRAL_API_KEY  (any you have)
  *   ACCESS_CODE  (optional password)
  *   GEMINI_MODEL, GROQ_MODEL, OPENROUTER_MODEL, MISTRAL_MODEL  (optional model overrides)
+ *   GEMINI_TTS_MODEL, GROQ_STT_MODEL  (optional voice model overrides)
  */
 
 const PROVIDERS = [
@@ -115,6 +117,107 @@ async function chat(request, env) {
   return new Response(readable, { headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' } });
 }
 
+/* Speech → text: Groq Whisper (fast), then Gemini. Audio is not stored anywhere. */
+async function transcribe(request, env) {
+  let form; try { form = await request.formData(); } catch { return fail('Bad request'); }
+  const audio = form.get('audio');
+  if (!audio || typeof audio === 'string') return fail('No audio');
+  if (audio.size > 20 * 1024 * 1024) return fail('Recording too long', 413);
+  const keys = userKeys(request);
+  const errors = [];
+  const groq = keys.groq || env.GROQ_API_KEY;
+  if (groq) {
+    const f = new FormData();
+    f.append('file', audio, audio.name || 'speech.webm');
+    f.append('model', env.GROQ_STT_MODEL || 'whisper-large-v3-turbo');
+    f.append('response_format', 'json');
+    f.append('temperature', '0');
+    const r = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', { method: 'POST', headers: { Authorization: `Bearer ${groq}` }, body: f });
+    if (r.ok) return json({ text: ((await r.json()).text || '').trim(), provider: 'Groq' });
+    errors.push(`Groq: HTTP ${r.status} ${shortError(await r.text())}`);
+  }
+  const gem = keys.gemini || env.GEMINI_API_KEY;
+  if (gem) {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${env.GEMINI_MODEL || 'gemini-3.5-flash-lite'}:generateContent`, {
+      method: 'POST', headers: { 'x-goog-api-key': gem, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ contents: [{ parts: [
+        { text: 'Transcribe this audio exactly as spoken, in the language spoken. Output only the transcript, or nothing if there is no speech.' },
+        { inline_data: { mime_type: (audio.type || 'audio/webm').split(';')[0], data: toBase64(new Uint8Array(await audio.arrayBuffer())) } }] }] }),
+    });
+    if (r.ok) {
+      const parts = (await r.json()).candidates?.[0]?.content?.parts || [];
+      return json({ text: parts.map((x) => x.text || '').join('').trim(), provider: 'Gemini' });
+    }
+    errors.push(`Gemini: HTTP ${r.status} ${shortError(await r.text())}`);
+  }
+  return fail(errors.join('; ') || 'No speech-to-text key (Groq or Gemini) configured.', 502);
+}
+
+/* Text → speech: Groq PlayAI/Orpheus if enabled on your Groq account, otherwise Gemini's voices.
+ * Returns audio/wav. The app falls back to the phone's own voice if this fails. */
+const GROQ_VOICE = { Kore: 'autumn', Aoede: 'diana', Leda: 'hannah', Puck: 'austin', Charon: 'daniel', Orus: 'troy' };
+let groqVoiceOffUntil = 0; // Groq's voice needs terms accepted on the Groq account; skip it for a while if refused
+async function speech(request, env) {
+  let body; try { body = await request.json(); } catch { return fail('Bad request'); }
+  const text = String(body.text || '').trim().slice(0, 1200);
+  if (!text) return fail('No text');
+  const voice = GROQ_VOICE[body.voice] ? body.voice : 'Kore';
+  const keys = userKeys(request);
+  const errors = [];
+  const groq = keys.groq || env.GROQ_API_KEY;
+  if (groq && env.GROQ_TTS !== 'off' && Date.now() > groqVoiceOffUntil) {
+    const r = await fetch('https://api.groq.com/openai/v1/audio/speech', {
+      method: 'POST', headers: { Authorization: `Bearer ${groq}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: env.GROQ_TTS_MODEL || 'canopylabs/orpheus-v1-english', voice: GROQ_VOICE[voice], input: text, response_format: 'wav' }),
+    });
+    if (r.ok) return new Response(r.body, { headers: { 'Content-Type': 'audio/wav', 'Cache-Control': 'no-store' } });
+    errors.push(`Groq: HTTP ${r.status}`);
+    groqVoiceOffUntil = Date.now() + 30 * 60 * 1000;
+  }
+  const gem = keys.gemini || env.GEMINI_API_KEY;
+  if (gem) {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-lite-tts'}:generateContent`, {
+      method: 'POST', headers: { 'x-goog-api-key': gem, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text }] }],
+        generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } },
+      }),
+    });
+    if (r.ok) {
+      const part = ((await r.json()).candidates?.[0]?.content?.parts || []).find((p) => p.inlineData || p.inline_data);
+      const data = part && (part.inlineData || part.inline_data);
+      if (data?.data) {
+        let bytes = fromBase64(data.data);
+        const mime = data.mimeType || data.mime_type || '';
+        if (!/wav/i.test(mime)) bytes = pcmToWav(bytes, +(mime.match(/rate=(\d+)/) || [0, 24000])[1]);
+        return new Response(bytes, { headers: { 'Content-Type': 'audio/wav', 'Cache-Control': 'no-store' } });
+      }
+      errors.push('Gemini: no audio');
+    } else errors.push(`Gemini: HTTP ${r.status} ${shortError(await r.text())}`);
+  }
+  return fail(errors.join('; ') || 'No voice key configured.', 502);
+}
+
+function toBase64(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+function fromBase64(b64) {
+  const bin = atob(b64); const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+function pcmToWav(pcm, rate) { // 16-bit mono PCM → WAV
+  const h = new DataView(new ArrayBuffer(44));
+  const str = (o, t) => [...t].forEach((c, i) => h.setUint8(o + i, c.charCodeAt(0)));
+  str(0, 'RIFF'); h.setUint32(4, 36 + pcm.length, true); str(8, 'WAVE'); str(12, 'fmt ');
+  h.setUint32(16, 16, true); h.setUint16(20, 1, true); h.setUint16(22, 1, true); h.setUint32(24, rate, true);
+  h.setUint32(28, rate * 2, true); h.setUint16(32, 2, true); h.setUint16(34, 16, true); str(36, 'data'); h.setUint32(40, pcm.length, true);
+  const out = new Uint8Array(44 + pcm.length); out.set(new Uint8Array(h.buffer)); out.set(pcm, 44);
+  return out;
+}
+
 export async function onRequest(context) {
   const { request, env, params } = context;
   const path = '/' + [].concat(params.path || []).join('/');
@@ -127,5 +230,7 @@ export async function onRequest(context) {
   }
 
   if (path === '/chat' && request.method === 'POST') return chat(request, env);
+  if (path === '/transcribe' && request.method === 'POST') return transcribe(request, env);
+  if (path === '/speech' && request.method === 'POST') return speech(request, env);
   return fail('Not found', 404);
 }

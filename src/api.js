@@ -2,24 +2,29 @@
 
 export class NeedsCode extends Error {}
 
-const SYSTEM = 'You are KIE, a friendly and helpful AI assistant. Answer clearly. Use Markdown when it helps.';
+const headers = (json = true) => ({
+  ...(json ? { 'Content-Type': 'application/json' } : {}),
+  'X-App-Token': localStorage.getItem('kie_code') || '',
+});
 
-/** Streams a reply. Calls onText(fullTextSoFar) as it arrives; resolves with { text, provider }. */
-export async function streamChat(messages, { onText, signal }) {
-  const res = await fetch('/api/chat', {
-    method: 'POST',
-    signal,
-    headers: { 'Content-Type': 'application/json', 'X-App-Token': localStorage.getItem('kie_code') || '' },
-    body: JSON.stringify({
-      messages: [{ role: 'system', content: SYSTEM }, ...messages.map(({ role, content }) => ({ role, content }))],
-    }),
-  });
+async function check(res) {
   if (res.status === 401) throw new NeedsCode('Access code needed');
   if (!res.ok) {
     let detail = `Error ${res.status}`;
     try { detail = (await res.json()).detail || detail; } catch { /* not JSON */ }
     throw new Error(detail);
   }
+  return res;
+}
+
+/** Streams a reply. Calls onText(fullTextSoFar) as it arrives; resolves with { text, provider }. */
+export async function streamChat(messages, { system, onText = () => {}, signal } = {}) {
+  const res = await check(await fetch('/api/chat', {
+    method: 'POST', signal, headers: headers(),
+    body: JSON.stringify({
+      messages: [...(system ? [{ role: 'system', content: system }] : []), ...messages.map(({ role, content }) => ({ role, content }))],
+    }),
+  }));
 
   const reader = res.body.getReader();
   const dec = new TextDecoder();
@@ -42,6 +47,23 @@ export async function streamChat(messages, { onText, signal }) {
     }
   }
   return { text: cleanup(text), provider };
+}
+
+/** A whole answer at once (used in the background, e.g. for memory). */
+export const complete = async (messages) => (await streamChat(messages)).text;
+
+/** Speech → text (Groq Whisper, Gemini as backup). */
+export async function transcribe(blob, signal) {
+  const fd = new FormData();
+  fd.append('audio', blob, 'speech.' + (blob.type.includes('mp4') ? 'mp4' : blob.type.includes('ogg') ? 'ogg' : 'webm'));
+  const res = await check(await fetch('/api/transcribe', { method: 'POST', body: fd, headers: headers(false), signal }));
+  return (await res.json()).text || '';
+}
+
+/** Text → natural-sounding speech (an audio Blob). */
+export async function speech(text, voice, signal) {
+  const res = await check(await fetch('/api/speech', { method: 'POST', headers: headers(), body: JSON.stringify({ text, voice }), signal }));
+  return res.blob();
 }
 
 // Some models "think out loud" inside <think> tags: hide that part.
