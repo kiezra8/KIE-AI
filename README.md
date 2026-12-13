@@ -1,0 +1,144 @@
+# KIE AI
+
+Your own customizable AI assistant: chat like ChatGPT, talk to it hands-free, have it recognize your voice, and let it control your Android phone. It runs for free on cloud APIs, so your PC's RAM is barely used.
+
+## What it can do
+
+| Feature | How it works | Cost |
+|---|---|---|
+| 💬 Chat (streaming, history, Markdown, images) | Gemini → Groq → OpenRouter → Mistral, with automatic fallback | Free tiers |
+| 🤖 Custom AIs | Each AI has its own name, icon, personality, preferred model and **knowledge files** (PDF/TXT/MD) | Free |
+| 🎤 Voice input | Groq Whisper (cloud), with Gemini as fallback | Free tier |
+| 🔊 Spoken replies | Your browser's built-in voices | Free |
+| 🎧 Hands-free + wake word | Say “Hey KIE, …”. Follow-ups within 15 s don't need the wake word | Free |
+| 🔐 Voice ID | A small local model (26 MB, ~100 MB RAM) that only responds to *your* voice | Free |
+| 📱 Phone control | An AI agent reads the screen over ADB and taps, types, swipes and opens apps. Risky steps ask you first | Free |
+
+## 1. Setup (once)
+
+1. Double-click **`start.bat`**. On the first run it sets everything up: the Python packages, the voice model and Google's `adb` tool.
+2. Get at least one free API key. **Gemini** and **Groq** are recommended, since together they cover chat, images and voice:
+   - Gemini: https://aistudio.google.com/apikey
+   - Groq: https://console.groq.com/keys
+   - OpenRouter (optional): https://openrouter.ai/keys
+   - Mistral (optional): https://console.mistral.ai/api-keys
+3. Paste the keys into the **`.env`** file, or into the app under **Settings → API keys**.
+
+## 2. Start it
+
+Run **`start.bat`**. The window prints two links:
+
+```
+On this PC:     https://localhost:8443/#token=...
+On your phone:  https://192.168.x.x:8443/#token=...
+```
+
+Open the link. The first time, the browser warns *"connection not private"*: tap **Advanced → Proceed**. The page is using a self-signed certificate made by your own PC, so this is expected. HTTPS is needed so your phone lets the page use the microphone.
+
+The `token` in the link is the app's password, so don't share it. The app remembers it after the first visit.
+
+On Android Chrome, choose **⋮ → Add to Home screen** to put the app on your home screen.
+
+## 3. Create your own AIs
+
+Go to **Settings → My AIs → Create a new AI**. Give it a name, an icon, a personality and instructions, then upload files you want it to know about. Switch between your AIs from the dropdown at the top.
+
+**Bring your own key:** keys entered in Settings stay in that browser and are used before the server's keys. If you share KIE with other people, each person can use their own free key, so you don't all share one quota.
+
+## 4. Voice
+
+- **🎤 button:** tap to talk, then tap again to send.
+- **🎧 button:** hands-free mode. Say *"Hey KIE, what's the weather like in Nairobi?"*. Say *"stop"* to interrupt. You can change the wake word in Settings → Voice.
+- **Voice ID:** go to Settings → Voice, record 3–5 samples, use **Test my voice**, then turn on **Voice lock**. If it rejects you, lower the strictness; if it accepts other people, raise it.
+  > Voice ID is a filter to ignore other people, **not a security lock**. A recording or AI clone of your voice can fool it.
+
+## 5. Phone control (Android)
+
+**Connect your phone (one time):**
+1. On the phone, go to Settings → About phone and tap **Build number** 7 times.
+2. Go to Developer options.
+   - **USB:** turn on *USB debugging*, plug in the cable, and tap *Allow* on the phone.
+   - **Wi-Fi (Android 11+):** turn on *Wireless debugging* and tap *Pair device with pairing code*. Enter the address and code in KIE under **Settings → Phone → Pair**, then **Connect** using the address on the main Wireless debugging screen.
+3. **Settings → Phone → 📷 Screenshot** confirms that it works.
+
+**Use it:** switch the mode next to the text box to **📱 Phone**, or to **✨ Auto**, which sends commands like "open…", "call…" or "set an alarm…" to the phone and everything else to chat. Then type or say what you want:
+- "Open WhatsApp and read my last message from Mum"
+- "Set an alarm for 6:30"
+- "Open YouTube and search for lofi beats"
+- "Turn on Wi-Fi"
+
+**Safety:** by default, KIE asks before any step that sends, pays, deletes, calls or installs something. In hands-free mode you can answer "yes" or "no" by voice. You can change this in Settings → Phone, but keeping it on is recommended.
+
+**Limits:**
+- ADB can't type emoji or non-English letters.
+- Banking apps can block screenshots.
+- Wireless debugging switches off when the phone restarts or changes Wi-Fi network. Reconnect it in Settings → Phone.
+- Your PC has to be on, because it's the one sending commands to the phone.
+
+## 6. Using it away from home (optional, free)
+
+To get a real HTTPS address that works anywhere, with no certificate warning and full app install:
+1. Start `start.bat`, then double-click **`tunnel.bat`**. The first time, it downloads Cloudflare's free `cloudflared`.
+2. It prints a link like `https://something.trycloudflare.com`. Open it as `https://something.trycloudflare.com/#token=YOUR_TOKEN` on any device.
+
+The address changes every time you run `tunnel.bat`. Anyone with that link *and* your token can use KIE and control your phone, so keep the token private and close the tunnel window when you're not using it.
+
+## 7. Hosting the app on Cloudflare Pages (optional)
+
+Cloudflare Pages only hosts **static files**, so it can serve the app's look (the `web/` folder) but **can't run the Python server**. The AI calls, voice ID, your data and phone control (ADB has to be next to your phone) all stay on your PC. The Pages site connects to your PC through the tunnel:
+
+```
+Phone/laptop browser ──> your-app.pages.dev  (the interface, from Cloudflare)
+          └─────── API calls ──> https://xyz.trycloudflare.com ──> your PC (start.bat) ──> your phone
+```
+
+Setup:
+1. Push this project to GitHub (see below).
+2. In the Cloudflare dashboard, go to **Workers & Pages → Create → Pages → Connect to Git** and choose the repository.
+3. Leave the framework preset as **None** and the build command **empty**, and set the build output directory to **`web`**. Then deploy.
+4. Open `https://your-app.pages.dev/#server=https://xyz.trycloudflare.com&token=YOUR_TOKEN`, or open the site and type both in.
+
+The server only accepts browser requests from `*.pages.dev` sites (plus itself), and every request still needs your token. If you use your own domain, set `CORS_ORIGIN_REGEX` in `.env`, e.g. `CORS_ORIGIN_REGEX=https://kie\.example\.com`.
+
+## Pushing to GitHub
+
+`.gitignore` already keeps your private files out of the repository: `.env` (your API keys and token), `data/` (your chats, voiceprint and certificate), `models/`, `tools/` and `.venv/`. Anyone who clones the repository runs `start.bat` and adds their own keys.
+
+```
+gh auth login                      # one time, opens your browser
+gh repo create kie-ai --private --source . --push
+```
+
+## Where your data is stored
+
+| What | Where | Leaves your PC? |
+|---|---|---|
+| API keys, access token | `.env` on your PC | Only when calling that provider |
+| Keys entered in the app | Your browser's local storage | Sent to your PC's server with each request |
+| Chats, custom AIs, knowledge files, settings | `data/kie.db` (SQLite) on your PC | Recent messages and matching file excerpts are sent to the AI provider that answers |
+| Voiceprint | `data/kie.db` as numbers (no audio is kept) | Never |
+| Your voice recordings | Not saved | Each one is sent to Groq or Gemini for transcription, then discarded by KIE |
+| Phone screen contents | Not saved | Sent to the AI provider during a phone task |
+
+To back up, copy the `data/` folder. To delete everything, delete `data/`.
+
+## What happens when free limits run out?
+
+A provider that hits its limit replies with an `HTTP 429` error. KIE pauses that key for as long as the provider asks (usually a minute) and switches to the next provider straight away. **You're never charged** unless you attach a payment method to a provider yourself. If every provider is exhausted, you'll see a message saying so; wait a minute, or for the daily reset.
+
+Privacy: on free tiers, some providers (for example Google's Gemini free tier) may use your prompts to improve their products. Don't send sensitive information.
+
+## Files
+
+```
+start.bat / setup.ps1   start / one-time setup
+.env                    your API keys and options (private)
+server/                 Python backend (FastAPI)
+  app.py                web API
+  llm.py                providers + fallback
+  voice.py              speech-to-text + voice ID
+  phone.py              ADB phone control + AI agent
+  rag.py                knowledge-file search
+web/                    the app (HTML/CSS/JS, installable as an app)
+data/                   your chats, AIs, voiceprint, certificate (private)
+```

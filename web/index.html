@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#14161a">
+<title>KIE AI</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <div class="side-head">
+      <div class="brand"><img src="icon.svg" alt=""> KIE AI</div>
+      <button class="icon-btn only-mobile" id="closeSide" aria-label="Close menu">✕</button>
+    </div>
+    <button id="newChat" class="primary wide">＋ New chat</button>
+    <div class="side-label">Chats</div>
+    <nav id="convList"></nav>
+    <button id="openSettings" class="ghost wide">⚙ Settings</button>
+  </aside>
+  <div id="scrim"></div>
+
+  <main id="main">
+    <header id="topbar">
+      <button class="icon-btn only-mobile" id="menuBtn" aria-label="Menu">☰</button>
+      <select id="personaSelect" aria-label="AI persona"></select>
+      <div id="status" aria-live="polite"></div>
+      <button class="icon-btn" id="handsFreeBtn" title="Hands-free voice mode" aria-label="Hands-free voice mode">🎧</button>
+    </header>
+
+    <section id="messages">
+      <div id="empty">
+        <img src="icon.svg" alt="" class="hero">
+        <h1>How can I help?</h1>
+        <p>Chat, talk, or tell me to do something on your phone.</p>
+        <div class="chips">
+          <button class="chip" data-text="Explain how neural networks learn, simply">🧠 Explain neural networks</button>
+          <button class="chip" data-mode="phone" data-text="Open YouTube and search for lofi music">📱 Open YouTube, search lofi</button>
+          <button class="chip" data-mode="phone" data-text="Set an alarm for 6:30 am">⏰ Set an alarm for 6:30</button>
+          <button class="chip" data-text="Write a short motivational message for my morning">✍️ Morning motivation</button>
+        </div>
+      </div>
+    </section>
+
+    <footer id="composer">
+      <div id="voiceBar" hidden><span class="pulse"></span><span id="voiceText">Listening…</span><button id="voiceCancel" class="ghost small">Cancel</button></div>
+      <div id="attachments"></div>
+      <div class="compose-box">
+        <button class="icon-btn" id="attachBtn" title="Attach image" aria-label="Attach image">📎</button>
+        <input type="file" id="fileInput" accept="image/*" multiple hidden>
+        <textarea id="input" rows="1" placeholder="Message KIE…" enterkeyhint="send"></textarea>
+        <select id="modeSelect" title="What should messages do?" aria-label="Mode">
+          <option value="chat">💬 Chat</option>
+          <option value="auto">✨ Auto</option>
+          <option value="phone">📱 Phone</option>
+        </select>
+        <button class="icon-btn" id="micBtn" title="Speak" aria-label="Speak">🎤</button>
+        <button class="send" id="sendBtn" title="Send" aria-label="Send">➤</button>
+      </div>
+      <div class="hint">KIE can make mistakes. Risky phone actions ask for your approval.</div>
+    </footer>
+  </main>
+</div>
+
+<!-- ================= Settings ================= -->
+<dialog id="settings">
+  <div class="dlg-head">
+    <h2>Settings</h2>
+    <button class="icon-btn" data-close aria-label="Close">✕</button>
+  </div>
+  <div class="tabs" role="tablist">
+    <button class="tab active" data-tab="personas">🤖 My AIs</button>
+    <button class="tab" data-tab="keys">🔑 API keys</button>
+    <button class="tab" data-tab="voice">🎙 Voice</button>
+    <button class="tab" data-tab="phone">📱 Phone</button>
+    <button class="tab" data-tab="about">ℹ️ Connection</button>
+  </div>
+
+  <div class="pane active" data-pane="personas">
+    <div class="persona-layout">
+      <div>
+        <div id="personaList" class="list"></div>
+        <button id="newPersona" class="ghost wide">＋ Create a new AI</button>
+      </div>
+      <form id="personaForm" class="form">
+        <div class="row2">
+          <label class="avatar-field">Icon<input name="avatar" maxlength="4" value="🤖"></label>
+          <label class="grow">Name<input name="pname" required maxlength="40" placeholder="e.g. Study Buddy"></label>
+        </div>
+        <label>Personality & instructions
+          <textarea name="system_prompt" rows="7" placeholder="You are a patient tutor who explains things with everyday examples. Always end with a quick quiz question."></textarea>
+        </label>
+        <div class="row2">
+          <label class="grow">Preferred model
+            <select name="provider">
+              <option value="auto">Auto (best available)</option>
+              <option value="gemini">Gemini first</option>
+              <option value="groq">Groq first</option>
+              <option value="openrouter">OpenRouter first</option>
+              <option value="mistral">Mistral first</option>
+            </select>
+          </label>
+          <label class="check"><input type="checkbox" name="speak"> Read replies aloud</label>
+        </div>
+        <div class="knowledge">
+          <div class="label">Knowledge files <span class="muted">(.txt, .md, .pdf: the AI answers from them)</span></div>
+          <div id="knowledgeList" class="list small"></div>
+          <label class="ghost upload">⬆ Upload file<input type="file" id="knowledgeInput" accept=".txt,.md,.pdf,.csv,.json,.html" hidden></label>
+        </div>
+        <div class="actions">
+          <button type="button" id="deletePersona" class="danger">Delete</button>
+          <button type="submit" class="primary">Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="pane" data-pane="keys">
+    <p class="muted">Free keys. Add as many as you like: when one hits its limit, KIE switches to the next automatically. Keys you enter here stay in <b>this browser only</b> and override the server's keys.</p>
+    <div id="keyFields" class="form"></div>
+  </div>
+
+  <div class="pane" data-pane="voice">
+    <section class="card">
+      <h3>Voice ID: only listen to me</h3>
+      <p class="muted">Record 3 or more samples of you talking normally. With the lock on, KIE ignores other voices. <b>Note:</b> this is a convenience filter, not a security lock. Recordings or voice clones can fool it.</p>
+      <p class="read-this" id="enrollSentence"></p>
+      <div class="actions left">
+        <button id="enrollBtn" class="primary">● Record sample (5 s)</button>
+        <button id="testVoiceBtn" class="ghost">Test my voice</button>
+        <button id="resetVoiceBtn" class="danger ghost">Reset</button>
+      </div>
+      <div id="voiceInfo" class="muted"></div>
+      <label class="check"><input type="checkbox" id="voiceLock"> Voice lock: only respond to my voice</label>
+      <label>Strictness <span id="thresholdVal" class="muted"></span>
+        <input type="range" id="voiceThreshold" min="0.2" max="0.85" step="0.01">
+      </label>
+    </section>
+    <section class="card">
+      <h3>Hands-free</h3>
+      <label>Wake word<input id="wakeWord" placeholder="hey kie"></label>
+      <label class="check"><input type="checkbox" id="requireWake"> Require the wake word (otherwise every sentence you say is a command)</label>
+      <label class="check"><input type="checkbox" id="speakHandsFree"> Read replies aloud in hands-free mode</label>
+      <label>Spoken language <span class="muted">(blank = auto-detect; e.g. en, sw, fr)</span><input id="sttLang" maxlength="5"></label>
+    </section>
+    <section class="card">
+      <h3>Reply voice</h3>
+      <div class="row2">
+        <label class="grow">Voice<select id="ttsVoice"></select></label>
+        <label>Speed<input type="range" id="ttsRate" min="0.6" max="1.6" step="0.1"></label>
+      </div>
+      <button id="ttsTest" class="ghost">▶ Test voice</button>
+    </section>
+  </div>
+
+  <div class="pane" data-pane="phone">
+    <section class="card">
+      <h3>Connected phones</h3>
+      <div id="phoneInfo" class="muted"></div>
+      <div id="deviceList" class="list"></div>
+      <div class="actions left">
+        <button id="refreshDevices" class="ghost">↻ Refresh</button>
+        <button id="phoneShot" class="ghost">📷 Screenshot</button>
+      </div>
+      <img id="shotImg" alt="Phone screenshot" hidden>
+    </section>
+    <section class="card">
+      <h3>Connect over Wi-Fi (Android 11+)</h3>
+      <ol class="muted steps">
+        <li>On the phone: Settings → About phone → tap <b>Build number</b> 7 times to unlock Developer options.</li>
+        <li>Settings → System → Developer options → turn on <b>Wireless debugging</b> (phone and PC on the same Wi-Fi).</li>
+        <li>Tap <b>Pair device with pairing code</b>, then enter the IP:port and code shown there:</li>
+      </ol>
+      <div class="row2">
+        <input id="pairAddr" placeholder="192.168.1.20:37123" class="grow">
+        <input id="pairCode" placeholder="6-digit code" inputmode="numeric" size="9">
+        <button id="pairBtn" class="primary">Pair</button>
+      </div>
+      <p class="muted">4. Then enter the IP:port shown on the main Wireless debugging screen (different port):</p>
+      <div class="row2">
+        <input id="connectAddr" placeholder="192.168.1.20:41235" class="grow">
+        <button id="connectBtn" class="primary">Connect</button>
+      </div>
+      <p class="muted">Or use USB: turn on <b>USB debugging</b> in Developer options, plug in, and accept the prompt on the phone.</p>
+    </section>
+    <section class="card">
+      <h3>Safety & behaviour</h3>
+      <label>Ask before acting
+        <select id="phoneConfirm">
+          <option value="risky">Only for risky steps (send, pay, delete, call…) (recommended)</option>
+          <option value="always">Before every single step</option>
+          <option value="never">Never ask (not recommended)</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" id="phoneVision"> Let the AI see screenshots (better in games and web pages; needs a Gemini key; uses more quota)</label>
+    </section>
+  </div>
+
+  <div class="pane" data-pane="about">
+    <section class="card">
+      <h3>Server & access token</h3>
+      <p class="muted">The token keeps strangers out. It's printed in the server window when KIE starts. Leave the server address blank when this page is opened from your KIE server directly; fill it in (your tunnel address) when using the Cloudflare Pages site.</p>
+      <label>Server address<input id="serverField" placeholder="blank = this server   ·   e.g. https://xyz.trycloudflare.com"></label>
+      <label>Access token<input id="tokenField" type="password"></label>
+      <div class="actions"><button id="saveToken" class="primary">Save</button></div>
+    </section>
+    <section class="card">
+      <h3>AI providers</h3>
+      <div id="providerStatus" class="list"></div>
+    </section>
+    <section class="card">
+      <h3>Install as an app</h3>
+      <p class="muted">On Android Chrome: menu ⋮ → <b>Add to Home screen</b>. Full install and offline mode need a trusted HTTPS address (see README: free Cloudflare tunnel).</p>
+    </section>
+  </div>
+</dialog>
+
+<dialog id="login" class="small-dlg">
+  <h2>Connect to your KIE server</h2>
+  <p class="muted">Find these in the KIE server window on your PC. The token is the part after <code>#token=</code>.</p>
+  <form id="loginForm" class="form">
+    <label id="serverRow">Server address <span class="muted">(your Cloudflare tunnel link)</span>
+      <input id="loginServer" autocomplete="off" placeholder="https://xyz.trycloudflare.com"></label>
+    <label>Access token<input id="loginToken" required autocomplete="off" placeholder="access token"></label>
+    <button class="primary" type="submit">Continue</button>
+  </form>
+</dialog>
+
+<div id="toast" role="status"></div>
+
+<script src="audio.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
