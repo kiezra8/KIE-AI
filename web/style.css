@@ -69,6 +69,7 @@ body.offline #handsFreeBtn, body.offline #attachBtn { opacity: .35; pointer-even
 
 .msg { display: flex; gap: 12px; margin-bottom: 22px; }
 .msg .av { width: 32px; height: 32px; border-radius: 50%; background: var(--panel2); display: grid; place-items: center; flex: none; font-size: 17px; }
+.msg .av img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; background: #fff; }
 .msg .body { min-width: 0; flex: 1; }
 .msg.user { justify-content: flex-end; }
 .msg.user .body { flex: 0 1 auto; background: var(--panel2); padding: 10px 14px; border-radius: 18px 18px 4px 18px; max-width: 80%; white-space: pre-wrap; word-wrap: break-word; }
@@ -183,5 +184,5 @@ label.check input { width: 18px; height: 18px; flex: none; }
   .key-row { grid-template-columns: 1fr auto; }
   .key-row input { grid-column: 1 / -1; grid-row: 2; }
   dialog { width: 100vw; max-width: 100vw; max-height: 100dvh; height: 100dvh; border-radius: 0; }
-  #modeSelect { max-width: 74px; }
+  #modeSelect { max-width: 52px; padding: 7px 4px; text-align: center; }
 }

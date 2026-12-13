@@ -85,22 +85,25 @@ To get a real HTTPS address that works anywhere, with no certificate warning and
 
 The address changes every time you run `tunnel.bat`. Anyone with that link *and* your token can use KIE and control your phone, so keep the token private and close the tunnel window when you're not using it.
 
-## 7. Hosting the app on Cloudflare Pages (optional)
+## 7. Cloudflare version: works straight away, no PC needed
 
-Cloudflare Pages only hosts **static files**, so it can serve the app's look (the `web/` folder) but **can't run the Python server**. The AI calls, voice ID, your data and phone control (ADB has to be next to your phone) all stay on your PC. The Pages site connects to your PC through the tunnel:
+`deploy.bat` publishes KIE to Cloudflare Pages for free. Anyone opening the link can chat straight away, on any phone or PC, and doesn't need your computer to be on.
 
 ```
-Phone/laptop browser ──> your-app.pages.dev  (the interface, from Cloudflare)
-          └─────── API calls ──> https://xyz.trycloudflare.com ──> your PC (start.bat) ──> your phone
+your-app.pages.dev
+  ├─ the app (web/)                     → chats, your AIs and knowledge files are stored in each user's browser
+  └─ cloud backend (functions/api/)     → calls Groq / Gemini with your keys, kept secret at Cloudflare
 ```
 
-Setup (choose one):
-- **A. Drag and drop (no GitHub needed):** in the Cloudflare dashboard, go to **Workers & Pages → Create → Pages → Upload assets**, name the project (e.g. `kie-ai`), and drag in the **`web` folder**. Click **Deploy**. Repeat the upload whenever you change the app.
-- **B. From GitHub (redeploys automatically on every push):** go to **Workers & Pages → Create → Pages → Connect to Git** and choose the repository. Leave the framework preset as **None** and the build command **empty**, and set the build output directory to **`web`**.
+**Publish it:** double-click **`deploy.bat`**. The first time, a browser window opens: log in to Cloudflare (it's free) and click **Allow**. The script creates the project, uploads your API keys from `.env` as encrypted Cloudflare secrets, and uploads the app. It prints your address at the end (e.g. `https://kie-ai.pages.dev`). Run it again whenever you change the app.
 
-Then open `https://your-app.pages.dev/#server=https://xyz.trycloudflare.com&token=YOUR_TOKEN`, or open the site and type both in.
+> **Don't** use Cloudflare's "Upload assets" drag-and-drop or a framework preset. Drag-and-drop can't run the cloud backend, so the app would have no AI.
+> If you prefer GitHub: **Workers & Pages → Create → Pages → Connect to Git**, framework preset **None**, build command *(empty)*, build output directory **`web`**. Then add `GEMINI_API_KEY` and `GROQ_API_KEY` under **Settings → Variables and Secrets** (type: Secret) and redeploy.
 
-The server only accepts browser requests from `*.pages.dev` sites (plus itself), and every request still needs your token. If you use your own domain, set `CORS_ORIGIN_REGEX` in `.env`, e.g. `CORS_ORIGIN_REGEX=https://kie\.example\.com`.
+**What works in the Cloudflare version:** chat with streaming, custom AIs, knowledge files (TXT/MD/PDF), images, voice input, spoken replies, hands-free mode, install as an app, and offline mode.
+**What needs the PC version (`start.bat`):** phone control and voice ID. To use them from the Cloudflare app, run `start.bat` and `tunnel.bat` on your PC, then enter the tunnel address in **Settings → Connection**.
+
+**Who can use it:** anyone with the link, using *your* free AI quota. To restrict it, add `CLOUD_ACCESS_CODE=some-password` to `.env` and run `deploy.bat` again; people will then be asked for that code once.
 
 ## Installing as an app (PWA) and offline mode
 

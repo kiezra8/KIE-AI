@@ -142,7 +142,7 @@ async def transcribe(data: bytes, user_keys: dict, language: str = ""):
             errors.append(f"Groq: {type(e).__name__}")
     gem = user_keys.get("gemini") or env("GEMINI_API_KEY")
     if gem:
-        model = env("GEMINI_MODEL") or "gemini-flash-latest"
+        model = env("GEMINI_MODEL") or "gemini-3.5-flash-lite"
         body = {"contents": [{"parts": [
             {"text": "Transcribe this audio exactly as spoken. Output only the transcript. "
                      "If there is no speech, output nothing."},

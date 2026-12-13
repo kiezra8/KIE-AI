@@ -1,8 +1,8 @@
 /* KIE service worker: makes the app installable and lets it open with no connection.
    App files: served from cache instantly and refreshed in the background.
    API calls: always go to the network (the app falls back to on-device data itself). */
-const CACHE = 'kie-v3';
-const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'audio.js', 'offline.js', 'manifest.json',
+const CACHE = 'kie-v4';
+const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'audio.js', 'offline.js', 'local.js', 'manifest.json',
   'logo.png', 'favicon.ico', 'icons/favicon-64.png', 'icons/icon-192.png', 'icons/icon-512.png',
   'icons/maskable-512.png', 'icons/apple-touch-icon.png'];
 

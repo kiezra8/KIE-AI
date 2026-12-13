@@ -52,6 +52,8 @@
   }
 
   async function api(path, opts = {}) {
+    // Cloud mode (Cloudflare, no PC): your AIs and chats live in this browser.
+    if (state.cloud && KIELocal.isLocalRoute(path)) return KIELocal.handle(path, opts);
     const headers = { 'X-App-Token': state.token, ...keyHeaders(), ...(opts.headers || {}) };
     let body = opts.body;
     if (body && !(body instanceof FormData) && typeof body !== 'string') {
@@ -132,7 +134,9 @@
     $('#empty').hidden = true;
     const el = document.createElement('div');
     el.className = 'msg ' + role;
-    el.innerHTML = `<div class="av">${esc(avatar || persona().avatar || '🤖')}</div><div class="body"></div>`;
+    const av = avatar || persona().avatar || '🤖';
+    const avHtml = av === '🤖' ? '<img src="icons/favicon-64.png" alt="KIE">' : esc(av);   // default AI uses the KIE logo
+    el.innerHTML = `<div class="av">${avHtml}</div><div class="body"></div>`;
     const body = $('.body', el);
     if (role === 'user') {
       images.forEach((src) => { const i = new Image(); i.src = src; i.className = 'attached'; body.appendChild(i); });
@@ -170,6 +174,7 @@
   // ======================= conversations =======================
   /* Online: ask the server. Offline: use the copy saved on this device. */
   async function onlineOrCached(path, pick) {
+    if (state.cloud) return api(path);            // stored in this browser: always available
     if (!state.offline) {
       try { return await api(path); } catch (e) { if (!e.offline) throw e; }
     }
@@ -269,8 +274,13 @@
     let full = '', provider = '', errored = false, frame = 0;
     const render = () => { frame = 0; mdEl.innerHTML = md(full); scrollDown(); };
     try {
-      const r = await api('/api/chat', { method: 'POST', raw: true, signal: ctrl.signal,
-        body: { conversation_id: state.convId, persona_id: state.personaId, message: text, images } });
+      let body = { conversation_id: state.convId, persona_id: state.personaId, message: text, images };
+      if (state.cloud) {        // the cloud function is stateless: send the whole prepared conversation
+        const prep = await KIELocal.prepareChat({ convId: state.convId, personaId: state.personaId, text, images });
+        state.convId = prep.convId; if (prep.isNew) loadConvs();
+        body = { messages: prep.messages, prefer: prep.prefer };
+      }
+      const r = await api('/api/chat', { method: 'POST', raw: true, signal: ctrl.signal, body });
       const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = '';
       for (;;) {
         const { value, done } = await reader.read();
@@ -284,6 +294,10 @@
           if (ev.type === 'meta') { const isNew = !state.convId; state.convId = ev.conversation_id; if (isNew) loadConvs(); }
           else if (ev.type === 'provider') { provider = `${ev.name} · ${ev.model}`; status('Answering with ' + ev.name); }
           else if (ev.type === 'delta') { full += ev.text; if (!frame) frame = requestAnimationFrame(render); }
+          else if (ev.type === 'error' && ev.unavailable && !full) {   // no AI reachable: answer from saved data
+            full = await KIEOffline.answer(state.personaId, text);
+            provider = 'Offline · your files & past chats';
+          }
           else if (ev.type === 'error') {
             errored = true;
             if (full) full += ev.text; else mdEl.innerHTML = `<div class="err">${esc(ev.text)}</div>`;
@@ -294,12 +308,13 @@
       if (e.offline && !full) {                       // server unreachable: answer from this device
         full = await KIEOffline.answer(state.personaId, text);
         provider = 'Offline · saved on this device';
-        KIEOffline.queue({ persona_id: state.personaId, q: text, a: full }).catch(() => {});
+        if (!state.cloud) KIEOffline.queue({ persona_id: state.personaId, q: text, a: full }).catch(() => {});
       } else if (e.name !== 'AbortError') { errored = true; mdEl.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
     } finally {
       if (frame) cancelAnimationFrame(frame);
       if (full) { mdEl.innerHTML = md(full); addMeta(bubble, full, provider); }
       else if (!errored) mdEl.innerHTML = '<div class="muted">(stopped)</div>';
+      if (full && state.cloud && state.convId) await KIELocal.addMessage(state.convId, 'assistant', full, provider).catch(() => {});
       setBusy(false); status(''); scrollDown();
       loadConvs().catch(() => {});
       if (full && !errored && (persona().speak || (fromVoice && state.handsFree && pref('speakHF', '1') === '1'))) speak(full);
@@ -315,7 +330,12 @@
       ? "📴 **Offline.** Phone control needs your KIE server (your PC) to be reachable. I'll be able to do this once you're connected again."
       : await KIEOffline.answer(state.personaId, text);
     const el = addMessage('assistant', answer, { provider: 'Offline · saved on this device' });
-    if (!phoneCmd) KIEOffline.queue({ persona_id: state.personaId, q: text, a: answer }).catch(() => {});
+    if (state.cloud && !phoneCmd) {          // cloud mode: chats live on this device, save directly
+      const prep = await KIELocal.prepareChat({ convId: state.convId, personaId: state.personaId, text, images: [] });
+      state.convId = prep.convId;
+      await KIELocal.addMessage(prep.convId, 'assistant', answer, 'Offline');
+      loadConvs().catch(() => {});
+    } else if (!phoneCmd) KIEOffline.queue({ persona_id: state.personaId, q: text, a: answer }).catch(() => {});
     if (fromVoice || persona().speak) speak(answer);
     return el;
   }
@@ -747,7 +767,7 @@
   async function renderVoice() {
     const v = await api('/api/voice').catch(() => ({ available: false, samples: 0, lock: false, threshold: 0.5 }));
     $('#enrollSentence').textContent = 'Read aloud: “' + SENTENCES[v.samples % SENTENCES.length] + '”';
-    $('#voiceInfo').innerHTML = !v.available ? '⚠️ Voice ID model missing: run setup.ps1.'
+    $('#voiceInfo').innerHTML = v.cloud ? '🔐 Voice ID runs on your PC (start.bat). Voice input and spoken replies work here already.' : !v.available ? '⚠️ Voice ID model missing: run setup.ps1.'
       : `${v.samples} sample${v.samples === 1 ? '' : 's'} recorded ${v.samples >= 3 ? '✅' : '(record at least 3)'}`;
     $('#voiceLock').checked = v.lock;
     $('#voiceThreshold').value = v.threshold;
@@ -810,7 +830,7 @@
   // ---- phone tab ----
   async function renderPhone() {
     const [s, set] = await Promise.all([api('/api/phone/status').catch((e) => ({ error: e.message, devices: [] })), api('/api/settings').catch(() => ({}))]);
-    $('#phoneInfo').innerHTML = !s.adb ? '⚠️ ADB not installed. Run <code>setup.ps1</code> (it downloads Google\'s free platform-tools).'
+    $('#phoneInfo').innerHTML = s.cloud ? '📱 Phone control runs on your PC: start <b>start.bat</b>, then enter your PC\'s tunnel address in Settings → Connection.' : !s.adb ? '⚠️ ADB not installed. Run <code>setup.ps1</code> (it downloads Google\'s free platform-tools).'
       : s.error ? '⚠️ ' + esc(s.error) : s.devices.length ? '' : 'No phone connected yet. Follow the steps below.';
     const list = $('#deviceList'); list.innerHTML = '';
     for (const d of s.devices || []) {
@@ -884,7 +904,12 @@
 
   /* Is this page served by a KIE server? If not (e.g. Cloudflare Pages), we need its address. */
   async function sameOriginHasServer() {
-    try { const r = await fetch('/api/health'); return r.ok && (await r.json()).ok === true; } catch { return false; }
+    try {
+      const r = await fetch('/api/health', { cache: 'no-store' });
+      const j = r.ok ? await r.json() : {};
+      if (j.ok === true) return j.mode === 'cloud' ? 'cloud' : 'pc';
+    } catch {}
+    return false;
   }
 
   // ======================= layout & events =======================
@@ -923,6 +948,11 @@
     renderAttachments();
   });
   const modeSel = $('#modeSelect');
+  // Phones: show just the icon so the menu fits next to the text box.
+  const MODE_LABELS = { chat: '💬 Chat', auto: '✨ Auto', phone: '📱 Phone' };
+  const fitModes = () => { const small = matchMedia('(max-width: 760px)').matches;
+    [...modeSel.options].forEach((o) => { o.textContent = small ? MODE_LABELS[o.value].split(' ')[0] : MODE_LABELS[o.value]; }); };
+  fitModes(); matchMedia('(max-width: 760px)').addEventListener('change', fitModes);
   modeSel.value = state.mode;
   modeSel.onchange = () => { state.mode = modeSel.value; setPref('mode', state.mode);
     toast({ chat: 'Chat mode: messages go to the AI', auto: 'Auto: phone commands go to your phone, everything else to chat', phone: 'Phone mode: messages control your phone' }[state.mode]); };
@@ -941,11 +971,17 @@
   // ======================= boot =======================
   async function boot() {
     const cached = await KIEOffline.snapshot().catch(() => null);
-    if (!state.server && !(await sameOriginHasServer())) {
-      if (cached) { goOffline(); await loadPersonas().catch(() => {}); await loadConvs().catch(() => {}); return; }
+    // Which backend? A PC server address you entered > the server that served this page >
+    // Cloudflare's cloud function (works straight away, no setup) > offline on this device.
+    const here = state.server ? 'pc' : await sameOriginHasServer();
+    state.cloud = here === 'cloud' || (!here && pref('wasCloud', '') === '1');
+    if (here) setPref('wasCloud', here === 'cloud' ? '1' : '');
+    document.body.classList.toggle('cloud', state.cloud);
+    if (!here) {
+      if (state.cloud || cached) { goOffline(); await loadPersonas().catch(() => {}); await loadConvs().catch(() => {}); return; }
       showLogin(true); return;
     }
-    if (!state.token) { showLogin(); return; }
+    if (!state.token && !state.cloud) { showLogin(); return; }
     try {
       await loadPersonas();
       await loadConvs();

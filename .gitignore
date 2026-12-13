@@ -4,3 +4,6 @@ __pycache__/
 data/
 models/
 tools/
+.dev.vars
+.wrangler/
+node_modules/

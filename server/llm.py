@@ -13,12 +13,12 @@ import httpx
 from .config import env
 
 PROVIDERS = [
-    {"id": "gemini", "name": "Gemini", "vision": True,
-     "base": "https://generativelanguage.googleapis.com/v1beta/openai",
-     "key_env": "GEMINI_API_KEY", "model_env": "GEMINI_MODEL", "model": "gemini-flash-latest"},
     {"id": "groq", "name": "Groq", "vision": False,
      "base": "https://api.groq.com/openai/v1",
-     "key_env": "GROQ_API_KEY", "model_env": "GROQ_MODEL", "model": "openai/gpt-oss-120b"},
+     "key_env": "GROQ_API_KEY", "model_env": "GROQ_MODEL", "model": "qwen/qwen3.8-27b"},
+    {"id": "gemini", "name": "Gemini", "vision": True,
+     "base": "https://generativelanguage.googleapis.com/v1beta/openai",
+     "key_env": "GEMINI_API_KEY", "model_env": "GEMINI_MODEL", "model": "gemini-3.5-flash-lite"},
     {"id": "openrouter", "name": "OpenRouter", "vision": False,
      "base": "https://openrouter.ai/api/v1",
      "key_env": "OPENROUTER_API_KEY", "model_env": "OPENROUTER_MODEL",
