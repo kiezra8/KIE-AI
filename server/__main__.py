@@ -1,6 +1,9 @@
 """Start KIE AI:  python -m server"""
+import asyncio
+import contextlib
 import datetime
 import ipaddress
+import webbrowser
 
 import uvicorn
 
@@ -35,23 +38,60 @@ def ensure_cert(ip: str):
     return str(cert), str(key)
 
 
+class _Server(uvicorn.Server):
+    """Two servers share one event loop, so let Ctrl+C stop the whole program instead."""
+    def install_signal_handlers(self):  # older uvicorn
+        pass
+
+    @contextlib.contextmanager
+    def capture_signals(self):  # newer uvicorn
+        yield
+
+
+async def _serve(servers, open_url):
+    async def opener():
+        while not all(s.started for s in servers):
+            await asyncio.sleep(0.2)
+        if open_url:
+            webbrowser.open(open_url)
+    await asyncio.gather(*(s.serve() for s in servers), opener())
+
+
 def main():
     token = ensure_token()
     https = env("HTTPS", "1") != "0"
     port = int(env("PORT") or (8443 if https else 8000))
+    local_port = int(env("LOCAL_PORT") or 8000)
     host = env("HOST") or "0.0.0.0"
     ip = lan_ip()
-    ssl = {}
+
+    from .app import app
+    servers = []
     if https:
         certfile, keyfile = ensure_cert(ip)
-        ssl = {"ssl_certfile": certfile, "ssl_keyfile": keyfile}
-    scheme = "https" if https else "http"
+        servers.append(_Server(uvicorn.Config(app, host=host, port=port, log_level="warning",
+                                              ssl_certfile=certfile, ssl_keyfile=keyfile)))
+        # Plain http, reachable ONLY from this PC. Browsers treat localhost as secure, so the app
+        # can be installed, use the mic and work offline here with no certificate warning.
+        if local_port != port:
+            servers.append(_Server(uvicorn.Config(app, host="127.0.0.1", port=local_port, log_level="warning")))
+        pc_url = f"http://localhost:{local_port}/#token={token}"
+        phone_url = f"https://{ip}:{port}/#token={token}"
+    else:
+        servers.append(_Server(uvicorn.Config(app, host=host, port=port, log_level="warning")))
+        pc_url = f"http://localhost:{port}/#token={token}"
+        phone_url = f"http://{ip}:{port}/#token={token}  (no HTTPS: phone microphone won't work)"
+
     print("\n  KIE AI is running\n")
-    print(f"  On this PC:     {scheme}://localhost:{port}/#token={token}")
-    print(f"  On your phone:  {scheme}://{ip}:{port}/#token={token}")
+    print(f"  On this PC:     {pc_url}")
+    print("                  (opens automatically; install it from the address bar's install icon)")
+    print(f"  On your phone:  {phone_url}")
     print("                  (same Wi-Fi; on the security warning tap Advanced -> Proceed)")
-    print("\n  Press Ctrl+C to stop.\n")
-    uvicorn.run("server.app:app", host=host, port=port, log_level="warning", **ssl)
+    print("\n  Close this window or press Ctrl+C to stop.\n")
+    try:
+        asyncio.run(_serve(servers, pc_url if env("OPEN_BROWSER", "1") != "0" else None))
+    except KeyboardInterrupt:
+        print("  Stopped.")
 
 
 if __name__ == "__main__":

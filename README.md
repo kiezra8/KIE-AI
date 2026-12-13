@@ -26,14 +26,16 @@ Your own customizable AI assistant: chat like ChatGPT, talk to it hands-free, ha
 
 ## 2. Start it
 
-Run **`start.bat`**. The window prints two links:
+Run **`start.bat`**. KIE opens in your PC's browser automatically, and the window prints two links:
 
 ```
-On this PC:     https://localhost:8443/#token=...
+On this PC:     http://localhost:8000/#token=...
 On your phone:  https://192.168.x.x:8443/#token=...
 ```
 
-Open the link. The first time, the browser warns *"connection not private"*: tap **Advanced → Proceed**. The page is using a self-signed certificate made by your own PC, so this is expected. HTTPS is needed so your phone lets the page use the microphone.
+**On your PC:** to install KIE as a desktop app, click the **install icon** at the right of Chrome's or Edge's address bar (or use the **⬇ Install KIE app** button in the sidebar). It then gets its own window, a Start-menu entry with the KIE logo, and offline mode. The `localhost` address can only be reached from your PC itself.
+
+**On your phone:** open the second link. The first time, the browser warns *"connection not private"*: tap **Advanced → Proceed**. The page is using a self-signed certificate made by your own PC, so this is expected. HTTPS is needed so your phone lets the page use the microphone.
 
 The `token` in the link is the app's password, so don't share it. The app remembers it after the first visit.
 
