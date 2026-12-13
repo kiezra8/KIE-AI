@@ -134,6 +134,16 @@
         .replace(/https?:\/\/\S+/g, 'link').replace(/\s+/g, ' ').trim();
     },
     speak(text, { voice, rate } = {}) {
+      if (window.KIEAndroid) {               // KIE Android app: use the phone's own text-to-speech
+        this.stop();
+        const clean = this.clean(text);
+        if (!clean) return Promise.resolve();
+        this.set(true);
+        return new Promise((resolve) => {
+          window.KIEAndroidEvents = Object.assign(window.KIEAndroidEvents || {}, { ttsDone: () => { this.set(false); resolve(); } });
+          window.KIEAndroid.speak(clean, rate || 1);
+        });
+      }
       if (!window.speechSynthesis) return Promise.resolve();
       this.stop();
       const parts = this.clean(text).match(/[^.!?\n]+[.!?]*/g) || [];
@@ -150,7 +160,7 @@
         });
       });
     },
-    stop() { if (window.speechSynthesis) speechSynthesis.cancel(); this.set(false); },
+    stop() { if (window.KIEAndroid) window.KIEAndroid.stopSpeaking(); else if (window.speechSynthesis) speechSynthesis.cancel(); this.set(false); },
     set(on) { this.speaking = on; this.onchange && this.onchange(on); },
   };
 

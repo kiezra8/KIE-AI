@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">KIE</string>
+    <string name="a11y_label">KIE phone control</string>
+    <string name="a11y_desc">Lets the KIE assistant read the screen and tap, type and swipe for you when you ask it to do something on your phone. KIE only acts during a task you started, and asks before risky steps like sending, paying or deleting.</string>
+</resources>

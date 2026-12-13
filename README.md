@@ -11,8 +11,8 @@ Your own customizable AI assistant: chat like ChatGPT, talk to it hands-free, ha
 | 🎤 Voice input | Groq Whisper (cloud), with Gemini as fallback | Free tier |
 | 🔊 Spoken replies | Your browser's built-in voices | Free |
 | 🎧 Hands-free + wake word | Say “Hey KIE, …”. Follow-ups within 15 s don't need the wake word | Free |
-| 🔐 Voice ID | A small local model (26 MB, ~100 MB RAM) that only responds to *your* voice | Free |
-| 📱 Phone control | An AI agent reads the screen over ADB and taps, types, swipes and opens apps. Risky steps ask you first | Free |
+| 🔐 Voice ID | A small model (26 MB) that only responds to *your* voice. Runs on the PC, or right on your phone in the Cloudflare/Android app | Free |
+| 📱 Phone control | An AI agent reads the screen and taps, types, swipes and opens apps: from the **KIE Android app** on its own, or from the PC over ADB. Risky steps ask you first | Free |
 
 ## 1. Setup (once)
 
@@ -56,6 +56,23 @@ Go to **Settings → My AIs → Create a new AI**. Give it a name, an icon, a pe
 
 ## 5. Phone control (Android)
 
+There are two ways. **The KIE Android app needs no PC at all** and is the recommended one.
+
+### A. KIE Android app: works on its own, no PC
+
+1. On your phone, open **https://github.com/kiezra8/KIE-AI/releases/tag/android-latest** and download **KIE.apk**. Open it and allow *Install unknown apps* for your browser when Android asks.
+2. Open KIE. It loads your Cloudflare app (`https://kie-ai.pages.dev`), so chat, your AIs, knowledge files and voice ID all work right away.
+3. Go to **Settings → Phone → Turn on phone control**. This opens Android's Accessibility settings: choose **KIE phone control** and switch it on.
+   - On Android 13+, if the switch is greyed out ("Restricted setting"): go to **Settings → Apps → KIE → ⋮ → Allow restricted settings**, then try again.
+4. Switch the mode next to the text box to **📱 Phone** and say or type what you want. KIE steps aside, does the task, and shows a small bar at the top with a **Stop** button. Risky steps pop up a confirm card first.
+
+Everything happens on the phone: the screen is read by the accessibility service, and the AI runs through your Cloudflare app. Your PC can stay off.
+To point the app at a different address, change `KIE_URL` under GitHub → Settings → Variables → Actions and rebuild.
+
+> The APK is built automatically by GitHub Actions every time you push a change to the `android/` folder (Actions tab → *Android APK*). You can also start it by hand there with **Run workflow**.
+
+### B. From the PC over ADB
+
 **Connect your phone (one time):**
 1. On the phone, go to Settings → About phone and tap **Build number** 7 times.
 2. Go to Developer options.
@@ -75,7 +92,7 @@ Go to **Settings → My AIs → Create a new AI**. Give it a name, an icon, a pe
 - ADB can't type emoji or non-English letters.
 - Banking apps can block screenshots.
 - Wireless debugging switches off when the phone restarts or changes Wi-Fi network. Reconnect it in Settings → Phone.
-- Your PC has to be on, because it's the one sending commands to the phone.
+- With method B your PC has to be on, because it's the one sending commands. Method A doesn't need it.
 
 ## 6. Using it away from home (optional, free)
 
@@ -101,7 +118,8 @@ your-app.pages.dev
 > If you prefer GitHub: **Workers & Pages → Create → Pages → Connect to Git**, framework preset **None**, build command *(empty)*, build output directory **`web`**. Then add `GEMINI_API_KEY` and `GROQ_API_KEY` under **Settings → Variables and Secrets** (type: Secret) and redeploy.
 
 **What works in the Cloudflare version:** chat with streaming, custom AIs, knowledge files (TXT/MD/PDF), images, voice input, spoken replies, hands-free mode, install as an app, and offline mode.
-**What needs the PC version (`start.bat`):** phone control and voice ID. To use them from the Cloudflare app, run `start.bat` and `tunnel.bat` on your PC, then enter the tunnel address in **Settings → Connection**.
+**Voice ID** also works here: it runs inside your browser or the Android app, and your voiceprint never leaves the device (the 26 MB model downloads once, then is cached).
+**Phone control** without a PC: use the KIE Android app (section 5A).
 
 **Who can use it:** anyone with the link, using *your* free AI quota. To restrict it, add `CLOUD_ACCESS_CODE=some-password` to `.env` and run `deploy.bat` again; people will then be asked for that code once.
 

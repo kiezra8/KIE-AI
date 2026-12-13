@@ -172,8 +172,21 @@
     }
 
     if (pth === '/api/sync') return snapshot();
-    if (pth === '/api/settings') return { phone_confirm: 'risky', phone_vision: false, voice: { lock: false, threshold: 0.5 } };
-    if (pth === '/api/voice' && method === 'GET') return { available: false, cloud: true, samples: 0, lock: false, threshold: 0.5 };
+    const V = window.KIEVoiceID;
+    if (pth === '/api/settings') return { phone_confirm: 'risky', phone_vision: false, voice: V ? V.settings() : { lock: false, threshold: 0.5 } };
+    // Voice ID runs entirely on this device (voice-id.js); voiceprints stay in this browser/app.
+    if (pth === '/api/voice' && method === 'GET') return V ? { available: true, cloud: true, onDevice: true, samples: V.samples().length, ...V.settings() } : { available: false, cloud: true, samples: 0, lock: false, threshold: 0.5 };
+    if (pth.startsWith('/api/voice')) {
+      if (!V) err('Voice ID could not load on this device');
+      if (pth === '/api/voice' && method === 'DELETE') { V.reset(); return { ok: true }; }
+      if (pth === '/api/voice/settings') return V.saveSettings(body.lock, body.threshold);
+      if (pth === '/api/voice/enroll') return { samples: await V.enroll(body.get('audio')) };
+      if (pth === '/api/voice/test') {
+        if (!V.samples().length) err('Record a few voice samples first');
+        const score = await V.verify(body.get('audio'));
+        return { score: +score.toFixed(3), match: score >= V.settings().threshold };
+      }
+    }
     if (pth === '/api/phone/status') return { adb: null, cloud: true, devices: [], selected: null };
     err(PC_ONLY);
   }

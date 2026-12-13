@@ -327,7 +327,7 @@
     state.images = []; renderAttachments();
     addMessage('user', (phoneCmd ? '📱 ' : '') + text);
     const answer = phoneCmd
-      ? "📴 **Offline.** Phone control needs your KIE server (your PC) to be reachable. I'll be able to do this once you're connected again."
+      ? (window.KIEAndroid ? "📴 **Offline.** Phone control needs internet for the AI. I'll be able to do this once you're connected again." : "📴 **Offline.** Phone control needs your KIE server (your PC) to be reachable. I'll be able to do this once you're connected again.")
       : await KIEOffline.answer(state.personaId, text);
     const el = addMessage('assistant', answer, { provider: 'Offline · saved on this device' });
     if (state.cloud && !phoneCmd) {          // cloud mode: chats live on this device, save directly
@@ -412,25 +412,37 @@
     msgBox.appendChild(el); scrollDown(true);
     const st = $('.st', el), ol = $('ol', el), slot = $('.slot', el), stopBtn = $('.stopBtn', el);
     setBusy(true);
-    let run;
+    // Inside the KIE Android app the phone controls itself; otherwise the PC server does it over ADB.
+    const onPhone = window.KIEPhoneAgent?.available();
+    let run, getStatus, reply;
     try {
       await ensureConv(goal);
       api(`/api/conversations/${state.convId}/messages`, { method: 'POST', body: { role: 'user', content: '📱 ' + goal } }).then(loadConvs).catch(() => {});
-      run = await api('/api/phone/run', { method: 'POST', body: { goal } });
+      if (onPhone) {
+        const local = KIEPhoneAgent.start(goal, llmComplete);
+        run = { id: 'local' };
+        state.localRun = local;
+        getStatus = async () => local.public();
+        reply = async (body) => local.reply(body);
+        stopBtn.onclick = () => local.stop();
+      } else {
+        run = await api('/api/phone/run', { method: 'POST', body: { goal } });
+        getStatus = () => api(`/api/phone/runs/${run.id}`);
+        reply = (body) => api(`/api/phone/runs/${run.id}/reply`, { method: 'POST', body }).catch((e) => toast(e.message, true));
+        stopBtn.onclick = () => api(`/api/phone/runs/${run.id}/stop`, { method: 'POST' }).catch(() => {});
+      }
     } catch (e) {
       st.className = 'st failed'; st.textContent = 'failed';
       slot.innerHTML = `<div class="err result">${esc(e.message)}</div>`; stopBtn.remove(); setBusy(false);
       return;
     }
     state.phoneRun = run.id;
-    stopBtn.onclick = () => api(`/api/phone/runs/${run.id}/stop`, { method: 'POST' }).catch(() => {});
-    const reply = (body) => api(`/api/phone/runs/${run.id}/reply`, { method: 'POST', body }).catch((e) => toast(e.message, true));
     let shownPending = '';
     const labels = { running: 'working…', confirm: 'needs approval', question: 'has a question', done: 'done', failed: 'failed', stopped: 'stopped' };
 
     for (;;) {
       let s;
-      try { s = await api(`/api/phone/runs/${run.id}`); } catch (e) { await sleep(2000); continue; }
+      try { s = await getStatus(); } catch (e) { await sleep(2000); continue; }
       st.className = 'st ' + s.status; st.textContent = labels[s.status] || s.status;
       ol.innerHTML = s.steps.map((x) => `<li class="${x.kind}">${esc(x.text)}</li>`).join('');
       ol.scrollTop = ol.scrollHeight;
@@ -467,10 +479,35 @@
       }
       await sleep(900);
     }
-    state.phoneRun = null; state.pendingVoice = null;
+    state.phoneRun = null; state.localRun = null; state.pendingVoice = null;
     setBusy(false); scrollDown();
   }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  function stopPhoneTask() {
+    if (state.localRun) state.localRun.stop();
+    else if (state.phoneRun) api(`/api/phone/runs/${state.phoneRun}/stop`, { method: 'POST' }).catch(() => {});
+  }
+
+  /* One full AI answer (no streaming UI), with the same provider fallback. Used by the on-phone agent. */
+  async function llmComplete(messages) {
+    const r = await api('/api/chat', { method: 'POST', raw: true, body: { messages } });
+    const reader = r.body.getReader(); const dec = new TextDecoder();
+    let buf = '', out = '', err = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
+        if (!chunk.startsWith('data: ')) continue;
+        const ev = JSON.parse(chunk.slice(6));
+        if (ev.type === 'delta') out += ev.text; else if (ev.type === 'error') err = ev.text;
+      }
+    }
+    if (!out) throw new Error(err || 'The AI gave no answer');
+    return out;
+  }
 
   // ======================= voice =======================
   const recorder = new Recorder();
@@ -483,6 +520,12 @@
   TTS.onchange = (on) => { if (state.listener) state.listener.paused = on || state.processing; };
 
   async function transcribe(wav, verify = true) {
+    // No PC: check the voice lock here on the device before the audio goes anywhere.
+    const V = window.KIEVoiceID;
+    if (state.cloud && verify && V && V.settings().lock && V.samples().length) {
+      const score = await V.verify(wav);
+      if (score < V.settings().threshold) return { rejected: true, score: +score.toFixed(2) };
+    }
     const fd = new FormData();
     fd.append('audio', wav, 'speech.wav');
     fd.append('verify', verify ? 'true' : 'false');
@@ -601,7 +644,7 @@
       }
       if (/^(stop|cancel|never mind|be quiet|shut up)\.?$/i.test(text.trim())) {
         TTS.stop(); state.abort?.abort();
-        if (state.phoneRun) api(`/api/phone/runs/${state.phoneRun}/stop`, { method: 'POST' }).catch(() => {});
+        stopPhoneTask();
         return;
       }
       if (state.busy) { toast('Still working on the last request…'); return; }
@@ -767,7 +810,7 @@
   async function renderVoice() {
     const v = await api('/api/voice').catch(() => ({ available: false, samples: 0, lock: false, threshold: 0.5 }));
     $('#enrollSentence').textContent = 'Read aloud: “' + SENTENCES[v.samples % SENTENCES.length] + '”';
-    $('#voiceInfo').innerHTML = v.cloud ? '🔐 Voice ID runs on your PC (start.bat). Voice input and spoken replies work here already.' : !v.available ? '⚠️ Voice ID model missing: run setup.ps1.'
+    $('#voiceInfo').innerHTML = v.onDevice ? `🔐 Voice ID runs on this device: your voiceprint never leaves it. ${v.samples ? `${v.samples} sample(s) saved.` : 'Record 3 samples to start.'} (First use downloads a 26 MB model once.)` : v.cloud ? '⚠️ Voice ID could not load here.' : !v.available ? '⚠️ Voice ID model missing: run setup.ps1.'
       : `${v.samples} sample${v.samples === 1 ? '' : 's'} recorded ${v.samples >= 3 ? '✅' : '(record at least 3)'}`;
     $('#voiceLock').checked = v.lock;
     $('#voiceThreshold').value = v.threshold;
@@ -829,6 +872,19 @@
 
   // ---- phone tab ----
   async function renderPhone() {
+    if (window.KIEAndroid) {                // inside the KIE Android app: the phone controls itself
+      const on = KIEAndroid.accessibilityEnabled();
+      $('#phoneInfo').innerHTML = on
+        ? '✅ <b>Phone control is on.</b> KIE operates this phone by itself, with no PC needed. Switch the mode next to the text box to 📱 Phone or ✨ Auto and tell it what to do.'
+        : '⚠️ <b>Phone control is off.</b> Tap the button, open <b>Downloaded apps</b> (or Installed services), choose <b>KIE</b> and turn it on.';
+      $('#deviceList').innerHTML = on ? '' : '<button class="primary" id="enableA11y">Turn on phone control</button>';
+      if (!on) $('#enableA11y').onclick = () => { KIEAndroid.requestPermissions(); KIEAndroid.openAccessibilitySettings(); };
+      $('#pairAddr').closest('.card').hidden = true;
+      $('#phoneShot').hidden = true;
+      $('#phoneVision').closest('label').hidden = true;
+      $('#phoneConfirm').value = localStorage.getItem('kie_phoneConfirm') || 'risky';
+      return;
+    }
     const [s, set] = await Promise.all([api('/api/phone/status').catch((e) => ({ error: e.message, devices: [] })), api('/api/settings').catch(() => ({}))]);
     $('#phoneInfo').innerHTML = s.cloud ? '📱 Phone control runs on your PC: start <b>start.bat</b>, then enter your PC\'s tunnel address in Settings → Connection.' : !s.adb ? '⚠️ ADB not installed. Run <code>setup.ps1</code> (it downloads Google\'s free platform-tools).'
       : s.error ? '⚠️ ' + esc(s.error) : s.devices.length ? '' : 'No phone connected yet. Follow the steps below.';
@@ -862,6 +918,7 @@
   };
   $('#phoneConfirm').onchange = (e) => {
     if (e.target.value === 'never' && !confirm('The AI could send messages or delete things without asking. Are you sure?')) { e.target.value = 'risky'; return; }
+    localStorage.setItem('kie_phoneConfirm', e.target.value);
     api('/api/settings', { method: 'POST', body: { phone_confirm: e.target.value } });
   };
   $('#phoneVision').onchange = (e) => api('/api/settings', { method: 'POST', body: { phone_vision: e.target.checked } });
@@ -922,7 +979,7 @@
   $('#sendBtn').onclick = () => {
     if (state.busy) {
       state.abort?.abort();
-      if (state.phoneRun) api(`/api/phone/runs/${state.phoneRun}/stop`, { method: 'POST' }).catch(() => {});
+      stopPhoneTask();
       TTS.stop();
     } else send();
   };

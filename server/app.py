@@ -161,6 +161,8 @@ class ChatIn(BaseModel):
     persona_id: str = "default"
     message: str = ""
     images: list[str] = []
+    messages: list[dict] | None = None   # raw conversation (used by the on-phone agent); not saved
+    prefer: str = ""
 
 
 @app.get("/api/sync")
@@ -226,6 +228,19 @@ def build_system(persona, query):
 
 @app.post("/api/chat")
 async def chat(body: ChatIn, request: Request):
+    if body.messages:
+        keys = user_keys(request)
+
+        async def raw():
+            try:
+                async for ev in llm.stream_chat(body.messages[-40:], keys, prefer=body.prefer or None,
+                                                vision=any(isinstance(m.get("content"), list) for m in body.messages)):
+                    yield sse(ev)
+            except llm.AllProvidersFailed as e:
+                yield sse({"type": "error", "unavailable": True, "text": "All AI providers are unavailable:\n- " + "\n- ".join(e.errors)})
+            yield sse({"type": "done"})
+        return StreamingResponse(raw(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
     persona = db.get_persona(body.persona_id) or db.get_persona("default")
     text = body.message.strip()
     if not text and not body.images:
