@@ -6,19 +6,22 @@
 <meta name="theme-color" content="#14161a">
 <title>KIE AI</title>
 <link rel="manifest" href="manifest.json">
-<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon.ico" sizes="any">
+<link rel="icon" href="icons/favicon-64.png" type="image/png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <div id="app">
   <aside id="sidebar">
     <div class="side-head">
-      <div class="brand"><img src="icon.svg" alt=""> KIE AI</div>
+      <div class="brand"><img src="logo.png" alt="KIE AI"><span>AI</span></div>
       <button class="icon-btn only-mobile" id="closeSide" aria-label="Close menu">✕</button>
     </div>
     <button id="newChat" class="primary wide">＋ New chat</button>
     <div class="side-label">Chats</div>
     <nav id="convList"></nav>
+    <button id="installBtn" class="primary wide" hidden>⬇ Install KIE app</button>
     <button id="openSettings" class="ghost wide">⚙ Settings</button>
   </aside>
   <div id="scrim"></div>
@@ -28,12 +31,13 @@
       <button class="icon-btn only-mobile" id="menuBtn" aria-label="Menu">☰</button>
       <select id="personaSelect" aria-label="AI persona"></select>
       <div id="status" aria-live="polite"></div>
+      <span id="netBadge" hidden title="Answers come from files and chats saved on this device">📴 Offline</span>
       <button class="icon-btn" id="handsFreeBtn" title="Hands-free voice mode" aria-label="Hands-free voice mode">🎧</button>
     </header>
 
     <section id="messages">
       <div id="empty">
-        <img src="icon.svg" alt="" class="hero">
+        <img src="logo.png" alt="KIE AI" class="hero">
         <h1>How can I help?</h1>
         <p>Chat, talk, or tell me to do something on your phone.</p>
         <div class="chips">
@@ -232,6 +236,7 @@
 <div id="toast" role="status"></div>
 
 <script src="audio.js"></script>
+<script src="offline.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

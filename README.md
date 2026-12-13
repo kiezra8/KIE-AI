@@ -92,13 +92,28 @@ Phone/laptop browser ──> your-app.pages.dev  (the interface, from Cloudflare
           └─────── API calls ──> https://xyz.trycloudflare.com ──> your PC (start.bat) ──> your phone
 ```
 
-Setup:
-1. Push this project to GitHub (see below).
-2. In the Cloudflare dashboard, go to **Workers & Pages → Create → Pages → Connect to Git** and choose the repository.
-3. Leave the framework preset as **None** and the build command **empty**, and set the build output directory to **`web`**. Then deploy.
-4. Open `https://your-app.pages.dev/#server=https://xyz.trycloudflare.com&token=YOUR_TOKEN`, or open the site and type both in.
+Setup (choose one):
+- **A. Drag and drop (no GitHub needed):** in the Cloudflare dashboard, go to **Workers & Pages → Create → Pages → Upload assets**, name the project (e.g. `kie-ai`), and drag in the **`web` folder**. Click **Deploy**. Repeat the upload whenever you change the app.
+- **B. From GitHub (redeploys automatically on every push):** go to **Workers & Pages → Create → Pages → Connect to Git** and choose the repository. Leave the framework preset as **None** and the build command **empty**, and set the build output directory to **`web`**.
+
+Then open `https://your-app.pages.dev/#server=https://xyz.trycloudflare.com&token=YOUR_TOKEN`, or open the site and type both in.
 
 The server only accepts browser requests from `*.pages.dev` sites (plus itself), and every request still needs your token. If you use your own domain, set `CORS_ORIGIN_REGEX` in `.env`, e.g. `CORS_ORIGIN_REGEX=https://kie\.example\.com`.
+
+## Installing as an app (PWA) and offline mode
+
+Open KIE in Chrome on your phone. Tap **⬇ Install KIE app** in the menu, or use **⋮ → Install app**. It installs with the KIE logo, opens full-screen, and **starts even with no internet**.
+
+Installing needs a trusted HTTPS address: the Cloudflare Pages site or the tunnel link. On the `https://192.168…` address it can only be added as a shortcut, because the certificate isn't trusted.
+
+**Offline**, the app keeps working on the phone by itself:
+- Every time it's online, it saves a copy of your AIs, knowledge files and recent chats on the phone.
+- When the server or the internet can't be reached, the **📴 Offline** badge appears. Questions are answered by **searching your knowledge files and past answers on the phone** (no AI model runs offline, so answers are excerpts rather than freshly written text).
+- Voice input uses the phone's own speech recognition. To make it work without internet, download your language in Android **Settings → Google → Voice → Offline speech recognition**. Spoken replies use the phone's built-in voice.
+- Chats you have while offline are uploaded to your history automatically when you reconnect.
+- Phone control and voice ID need the server (your PC), so they pause while you're offline.
+
+If the PC is reachable but the internet is down, or every free AI quota is used up, the server answers the same way from your files and past chats.
 
 ## Pushing to GitHub
 

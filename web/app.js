@@ -62,8 +62,12 @@
       r = await fetch(state.server + path, { method: opts.method || 'GET', headers, body, signal: opts.signal });
     } catch (e) {
       if (e.name === 'AbortError') throw e;
-      throw new Error(`Can't reach the KIE server${state.server ? ' at ' + state.server : ''}. Is it running?`);
+      goOffline();
+      const err = new Error(`Can't reach the KIE server${state.server ? ' at ' + state.server : ''}. Is it running?`);
+      err.offline = true;
+      throw err;
     }
+    if (state.offline && path !== '/api/health') goOnline();
     if (r.status === 401) { showLogin(); throw new Error('Access token needed'); }
     if (!r.ok) {
       let m = r.statusText;
@@ -164,8 +168,18 @@
   }
 
   // ======================= conversations =======================
+  /* Online: ask the server. Offline: use the copy saved on this device. */
+  async function onlineOrCached(path, pick) {
+    if (!state.offline) {
+      try { return await api(path); } catch (e) { if (!e.offline) throw e; }
+    }
+    const snap = await KIEOffline.snapshot();
+    if (!snap) throw new Error("You're offline and nothing has been saved on this device yet.");
+    return pick(snap);
+  }
+
   async function loadConvs() {
-    state.convs = await api('/api/conversations');
+    state.convs = await onlineOrCached('/api/conversations', (s) => s.conversations || []);
     const nav = $('#convList');
     nav.innerHTML = '';
     for (const c of state.convs) {
@@ -193,7 +207,7 @@
   async function openConv(id) {
     if (state.busy) return;
     closeSidebar();
-    const c = await api(`/api/conversations/${id}`);
+    const c = await onlineOrCached(`/api/conversations/${id}`, (s) => (s.conversations || []).find((x) => x.id === id) || { messages: [] });
     state.convId = id;
     if (c.persona_id && state.personas.some((p) => p.id === c.persona_id)) selectPersona(c.persona_id, false);
     clearMessages();
@@ -219,7 +233,7 @@
 
   // ======================= personas =======================
   async function loadPersonas() {
-    state.personas = await api('/api/personas');
+    state.personas = await onlineOrCached('/api/personas', (s) => s.personas || []);
     if (!state.personas.some((p) => p.id === state.personaId)) state.personaId = 'default';
     const sel = $('#personaSelect');
     sel.innerHTML = state.personas.map((p) => `<option value="${esc(p.id)}">${esc(p.avatar)} ${esc(p.name)}</option>`).join('');
@@ -243,9 +257,9 @@
     if (state.busy || (!text && !state.images.length)) return;
     $('#input').value = ''; autosize();
     const mode = state.mode;
-    if (mode === 'phone' || (mode === 'auto' && !state.images.length && looksLikePhone(text))) {
-      return runPhone(text, fromVoice);
-    }
+    const phoneCmd = mode === 'phone' || (mode === 'auto' && !state.images.length && looksLikePhone(text));
+    if (state.offline) return offlineSend(text, fromVoice, phoneCmd);
+    if (phoneCmd) return runPhone(text, fromVoice);
     const images = state.images.splice(0); renderAttachments();
     addMessage('user', text, { images });
     const bubble = addMessage('assistant', '');
@@ -277,7 +291,11 @@
         }
       }
     } catch (e) {
-      if (e.name !== 'AbortError') { errored = true; mdEl.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+      if (e.offline && !full) {                       // server unreachable: answer from this device
+        full = await KIEOffline.answer(state.personaId, text);
+        provider = 'Offline · saved on this device';
+        KIEOffline.queue({ persona_id: state.personaId, q: text, a: full }).catch(() => {});
+      } else if (e.name !== 'AbortError') { errored = true; mdEl.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
     } finally {
       if (frame) cancelAnimationFrame(frame);
       if (full) { mdEl.innerHTML = md(full); addMeta(bubble, full, provider); }
@@ -285,7 +303,76 @@
       setBusy(false); status(''); scrollDown();
       loadConvs().catch(() => {});
       if (full && !errored && (persona().speak || (fromVoice && state.handsFree && pref('speakHF', '1') === '1'))) speak(full);
+      if (!state.offline) syncSoon();
     }
+  }
+
+  // ======================= offline mode =======================
+  async function offlineSend(text, fromVoice, phoneCmd) {
+    state.images = []; renderAttachments();
+    addMessage('user', (phoneCmd ? '📱 ' : '') + text);
+    const answer = phoneCmd
+      ? "📴 **Offline.** Phone control needs your KIE server (your PC) to be reachable. I'll be able to do this once you're connected again."
+      : await KIEOffline.answer(state.personaId, text);
+    const el = addMessage('assistant', answer, { provider: 'Offline · saved on this device' });
+    if (!phoneCmd) KIEOffline.queue({ persona_id: state.personaId, q: text, a: answer }).catch(() => {});
+    if (fromVoice || persona().speak) speak(answer);
+    return el;
+  }
+
+  function goOffline() {
+    if (state.offline) return;
+    state.offline = true;
+    document.body.classList.add('offline');
+    $('#netBadge').hidden = false;
+    toast("📴 Offline: I'll answer from your files and chats saved on this phone");
+    clearInterval(state.retryTimer);
+    state.retryTimer = setInterval(tryReconnect, 20000);
+  }
+
+  async function goOnline() {
+    if (!state.offline) return;
+    state.offline = false;
+    document.body.classList.remove('offline');
+    $('#netBadge').hidden = true;
+    clearInterval(state.retryTimer);
+    toast('✅ Back online');
+    try {
+      const n = await KIEOffline.flush(api);
+      if (n) toast(`Uploaded ${n} offline message${n > 1 ? 's' : ''}`);
+    } catch {}
+    syncSoon(0);
+    loadPersonas().catch(() => {}); loadConvs().catch(() => {});
+  }
+
+  async function tryReconnect() {
+    try {
+      const r = await fetch(state.server + '/api/health', { cache: 'no-store' });
+      if (r.ok) goOnline();
+    } catch {}
+  }
+  window.addEventListener('online', tryReconnect);
+  window.addEventListener('offline', goOffline);
+
+  /* Keep the on-device copy fresh (debounced). */
+  function syncSoon(delay = 4000) {
+    clearTimeout(state.syncTimer);
+    state.syncTimer = setTimeout(() => KIEOffline.sync(api).catch(() => {}), delay);
+  }
+
+  /* Offline voice input: the phone's own speech recognition (Android can do this without internet
+     if the language pack is downloaded in Google settings). */
+  function deviceDictation() {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) { toast('Voice needs internet on this browser', true); return; }
+    const rec = new SR();
+    rec.lang = pref('sttLang', '') || navigator.language || 'en-US';
+    rec.interimResults = false;
+    $('#micBtn').classList.add('rec'); $('#voiceBar').hidden = false; $('#voiceText').textContent = 'Listening (on-device)…';
+    rec.onresult = (e) => { const t = e.results[0][0].transcript; if (t) send(t, { fromVoice: true }); };
+    rec.onerror = (e) => toast('Voice: ' + e.error, true);
+    rec.onend = () => { $('#micBtn').classList.remove('rec'); $('#voiceBar').hidden = true; };
+    rec.start();
   }
 
   function setBusy(b) {
@@ -385,6 +472,7 @@
 
   async function toggleMic() {
     if (state.handsFree) { toast('Hands-free mode is on: just talk.'); return; }
+    if (state.offline && !recording) return deviceDictation();
     if (!recording) {
       TTS.stop();
       try {
@@ -852,16 +940,49 @@
 
   // ======================= boot =======================
   async function boot() {
-    if (!state.server && !(await sameOriginHasServer())) { showLogin(true); return; }
+    const cached = await KIEOffline.snapshot().catch(() => null);
+    if (!state.server && !(await sameOriginHasServer())) {
+      if (cached) { goOffline(); await loadPersonas().catch(() => {}); await loadConvs().catch(() => {}); return; }
+      showLogin(true); return;
+    }
     if (!state.token) { showLogin(); return; }
     try {
       await loadPersonas();
       await loadConvs();
+      if (state.offline) return;
       const cfg = await api('/api/config');
       const hasKey = cfg.providers.some((p) => p.server_key || p.user_key);
       if (!hasKey) { toast('Add a free API key to start chatting', true); openSettings('keys'); }
+      KIEOffline.flush(api).catch(() => {});
+      syncSoon(1500);
     } catch (e) { if (!/token/i.test(e.message)) toast(e.message, true); }
   }
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+  // ======================= PWA: install button + service worker =======================
+  let installEvt = null;
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault(); installEvt = e;
+    $('#installBtn').hidden = false;
+  });
+  $('#installBtn').onclick = async () => {
+    if (!installEvt) return;
+    installEvt.prompt();
+    const { outcome } = await installEvt.userChoice;
+    if (outcome === 'accepted') { $('#installBtn').hidden = true; toast('KIE installed. Find it on your home screen'); }
+    installEvt = null;
+  };
+  window.addEventListener('appinstalled', () => { $('#installBtn').hidden = true; });
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js').then((reg) => {
+      reg.addEventListener('updatefound', () => {
+        const nw = reg.installing;
+        nw?.addEventListener('statechange', () => {
+          if (nw.state === 'installed' && navigator.serviceWorker.controller) toast('KIE was updated: reopen the app to use the new version');
+        });
+      });
+    }).catch(() => {});
+  }
+  if (navigator.storage?.persist) navigator.storage.persist().catch(() => {}); // keep offline data from being evicted
   boot();
 })();

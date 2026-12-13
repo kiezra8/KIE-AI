@@ -145,6 +145,22 @@ def messages(cid):
     return q("SELECT role, content, provider, created FROM messages WHERE conversation_id=? ORDER BY id", (cid,))
 
 
+def past_qa(limit=600):
+    """Recent question → answer pairs from all chats (used for offline answers)."""
+    rows = q("SELECT conversation_id, role, content FROM messages ORDER BY id DESC LIMIT ?", (limit,))
+    rows.reverse()
+    pairs = []
+    for a, b in zip(rows, rows[1:]):
+        if (a["conversation_id"] == b["conversation_id"] and a["role"] == "user" and b["role"] == "assistant"
+                and not b["content"].startswith("📴")):
+            pairs.append({"q": a["content"][:1000], "a": b["content"][:4000]})
+    return pairs
+
+
+def all_knowledge():
+    return q("SELECT persona_id, filename, text FROM knowledge ORDER BY persona_id, filename, chunk")
+
+
 def recent_messages(cid, n=20):
     rows = q("SELECT role, content FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT ?", (cid, n))
     return list(reversed(rows))

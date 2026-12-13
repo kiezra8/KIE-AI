@@ -163,6 +163,16 @@ class ChatIn(BaseModel):
     images: list[str] = []
 
 
+@app.get("/api/sync")
+async def sync():
+    """Everything the app needs to keep working offline on the phone."""
+    convs = db.list_conversations(30)
+    for c in convs:
+        c["messages"] = db.messages(c["id"])[-60:]
+    return {"personas": db.list_personas(), "knowledge": db.all_knowledge(), "qa": db.past_qa(),
+            "conversations": convs}
+
+
 @app.get("/api/conversations")
 async def conversations():
     return db.list_conversations()
@@ -249,7 +259,13 @@ async def chat(body: ChatIn, request: Request):
                     full += ev["text"]
                 yield sse(ev)
         except llm.AllProvidersFailed as e:
-            yield sse({"type": "error", "text": "All AI providers are unavailable right now:\n- " + "\n- ".join(e.errors)})
+            fallback = rag.offline_answer(text, db.knowledge_chunks(persona["id"]), db.past_qa()) if text else None
+            if fallback:
+                full, provider = fallback, "Offline · your files & past chats"
+                yield sse({"type": "provider", "id": "offline", "name": "Offline", "model": "your files & past chats"})
+                yield sse({"type": "delta", "text": fallback})
+            else:
+                yield sse({"type": "error", "text": "All AI providers are unavailable right now:\n- " + "\n- ".join(e.errors)})
         finally:
             if full:
                 db.add_message(cid, "assistant", full, provider)

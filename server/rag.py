@@ -47,6 +47,22 @@ def chunk_text(text, size=900, overlap=150):
     return chunks
 
 
+def offline_answer(query, knowledge, qa):
+    """Answer without any AI, from knowledge files and past chats (used when no provider works)."""
+    docs = [{"source": "📄 " + k["filename"], "text": k["text"]} for k in knowledge]
+    docs += [{"source": "💬 Past chat: “" + x["q"][:60] + "”", "text": x["q"] + "\n" + x["a"], "show": x["a"]} for x in qa]
+    hits = search(docs, query, k=3)
+    if not hits:
+        return None
+
+    def clip(t, n=700):
+        t = re.sub(r"\s+", " ", t).strip()
+        return t if len(t) <= n else t[:n].rsplit(" ", 1)[0] + "…"
+    body = "\n\n".join(f"> {clip(h.get('show') or h['text'])}\n\n*{h['source']}*" for h in hits)
+    return ("📴 **Offline answer.** I can't reach any AI right now (no internet, or the free limits are used up), "
+            "so here's the most relevant information from your saved files and chats:\n\n" + body)
+
+
 def search(chunks, query, k=4):
     """chunks: list of {"filename", "text"}. Returns the k best matches (BM25)."""
     q = set(tokens(query))
