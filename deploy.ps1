@@ -1,4 +1,4 @@
-# Publish KIE AI to Cloudflare Pages (free), including the cloud backend in functions/.
+# Build KIE AI and publish it to Cloudflare Pages (free), with the chat backend in functions/.
 # Run with:  deploy.bat   (first time it opens your browser to log in to Cloudflare)
 $ErrorActionPreference = 'Continue'
 Set-Location $PSScriptRoot
@@ -34,10 +34,13 @@ if ($secrets.Count) {
     [IO.File]::WriteAllText($tmp, ($secrets | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false))
     try { Invoke-Wrangler pages secret bulk $tmp --project-name $project } finally { Remove-Item $tmp -Force }
     Write-Host "   set: $($secrets.Keys -join ', ')"
-} else { Write-Host "   no keys in .env: users will need to add their own key in Settings" -ForegroundColor Yellow }
+} else { Write-Host "   no keys in .env: add GROQ_API_KEY or GEMINI_API_KEY to .env and run again" -ForegroundColor Yellow }
 
-Write-Host "[4/4] Uploading the app" -ForegroundColor Cyan
-Invoke-Wrangler pages deploy web --project-name $project --branch main --commit-dirty=true
+Write-Host "[4/4] Building and uploading the app" -ForegroundColor Cyan
+& npm install --no-audit --no-fund
+& npm run build
+if ($LASTEXITCODE -ne 0) { Write-Host "Build failed (see above)." -ForegroundColor Red; exit 1 }
+Invoke-Wrangler pages deploy dist --project-name $project --branch main --commit-dirty=true
 
 Write-Host "`nDone. Your app: https://$project.pages.dev  (the exact address is printed above)" -ForegroundColor Green
-Write-Host "Open it on your phone and tap 'Install KIE app'." -ForegroundColor Green
+Write-Host "On your phone: open it in Chrome, then menu > Add to Home screen / Install app." -ForegroundColor Green
