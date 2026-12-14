@@ -71,6 +71,14 @@ export async function transcribe(blob, signal) {
   return (await res.json()).text || '';
 }
 
+/** Speech → text with the time of every word (for video captions). */
+export async function transcribeWords(wav) {
+  const fd = new FormData();
+  fd.append('audio', wav, 'speech.wav'); fd.append('words', '1');
+  const res = await check(await fetch('/api/transcribe', { method: 'POST', body: fd, headers: headers(false) }));
+  return res.json(); // { text, words: [{ w, s, e }] }
+}
+
 /** Text → natural-sounding speech (an audio Blob). */
 export async function speech(text, voice, signal) {
   const res = await check(await fetch('/api/speech', { method: 'POST', headers: headers(), body: JSON.stringify({ text, voice }), signal }));

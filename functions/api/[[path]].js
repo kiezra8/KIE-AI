@@ -131,15 +131,20 @@ async function transcribe(request, env) {
   if (audio.size > 20 * 1024 * 1024) return fail('Recording too long', 413);
   const keys = userKeys(request);
   const errors = [];
+  const wantWords = form.get('words') === '1'; // word timings, for video captions
   const groq = keys.groq || env.GROQ_API_KEY;
   if (groq) {
     const f = new FormData();
     f.append('file', audio, audio.name || 'speech.webm');
     f.append('model', env.GROQ_STT_MODEL || 'whisper-large-v3-turbo');
-    f.append('response_format', 'json');
+    f.append('response_format', wantWords ? 'verbose_json' : 'json');
+    if (wantWords) f.append('timestamp_granularities[]', 'word');
     f.append('temperature', '0');
     const r = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', { method: 'POST', headers: { Authorization: `Bearer ${groq}` }, body: f });
-    if (r.ok) return json({ text: ((await r.json()).text || '').trim() });
+    if (r.ok) {
+      const o = await r.json();
+      return json({ text: (o.text || '').trim(), ...(wantWords ? { words: (o.words || []).map((w) => ({ w: w.word.trim(), s: w.start, e: w.end })) } : {}) });
+    }
     errors.push(`Groq: HTTP ${r.status} ${shortError(await r.text())}`);
   }
   const gem = keys.gemini || env.GEMINI_API_KEY;

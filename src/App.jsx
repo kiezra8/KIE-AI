@@ -13,6 +13,7 @@ const loadMarkdown = () => import('./Markdown.jsx');
 const Markdown = lazy(loadMarkdown);
 const VoiceMode = lazy(() => import('./VoiceMode.jsx'));
 const Settings = lazy(() => import('./Settings.jsx'));
+const VideoEditor = lazy(() => import('./VideoEditor.jsx'));
 const videoEdit = () => import('./videoEdit.js');
 
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -39,6 +40,7 @@ export default function App() {
   const [reading, setReading] = useState(0);       // files being prepared
   const [menu, setMenu] = useState(false);         // the + menu
   const [imageMode, setImageMode] = useState(false);
+  const [editor, setEditor] = useState(null);      // the video open in the editor: { file }
   const abortRef = useRef(null);
   const endRef = useRef(null);
   const boxRef = useRef(null);
@@ -194,6 +196,26 @@ export default function App() {
     } finally { setBusy(false); abortRef.current = null; }
   }
 
+  /** Opens the video editor for a saved video (an attachment or an earlier edit). */
+  async function openEditor(fileId) {
+    const file = await getVideoFile(fileId);
+    if (!file) return flash('That video is no longer on this device. Attach it again.');
+    setEditor({ file });
+  }
+  async function editorDone(blob, summary) {
+    setEditor(null);
+    const id = uid();
+    await saveBlob(id, blob);
+    const msg = { id: uid(), role: 'assistant', content: `✅ Done: ${summary}`, video: { id, type: blob.type, name: `kie-edit.${blob.type.includes('mp4') ? 'mp4' : 'webm'}` } };
+    const { activeId, chats } = live.current;
+    if (chats.some((c) => c.id === activeId)) update(activeId, (c) => ({ ...c, updated: Date.now(), messages: [...c.messages, msg] }));
+    else {
+      const c = { id: uid(), title: 'Edited video', created: Date.now(), updated: Date.now(), messages: [msg] };
+      setChats((l) => [c, ...l]); store(c); setActiveId(c.id);
+    }
+    stickRef.current = true;
+  }
+
   /** Edits an attached video the way you asked (trim / speed / mute), right on this device. */
   async function editVideo(chatId, history, request, att) {
     setBusy(true); stickRef.current = true;
@@ -202,13 +224,14 @@ export default function App() {
     try {
       const file = await getVideoFile(att.id);
       if (!file) throw new Error('The original video is no longer on this device. Please attach it again.');
-      const { planEdit, renderEdit } = await videoEdit();
+      const { planEdit, renderEdit, describePlan } = await videoEdit();
       const plan = await planEdit(request, att.duration);
       set({ content: `✂️ ${plan.summary}…` }, false);
+      set({ content: `✂️ ${plan.summary}… keep KIE open until it's done` }, false);
       const out = await renderEdit(file, plan, (p) => set({ progress: p }, false));
       const id = uid();
       await saveBlob(id, out);
-      set({ working: null, progress: null, content: `✅ ${plan.summary}`, video: { id, type: out.type, name: `kie-edit.${out.type.includes('mp4') ? 'mp4' : 'webm'}` } }, true);
+      set({ working: null, progress: null, content: `✅ Done: ${describePlan(plan, att.duration)}`, video: { id, type: out.type, name: `kie-edit.${out.type.includes('mp4') ? 'mp4' : 'webm'}` } }, true);
     } catch (e) {
       set({ working: null, progress: null, content: '', error: e.message }, true);
     } finally { setBusy(false); }
@@ -366,7 +389,9 @@ export default function App() {
               {messages.map((m, i) => m.role === 'user' ? (
                 <div key={m.id} className="row user">
                   <div className="user-col">
-                    {m.attachments?.length > 0 && <div className="sent-files">{m.attachments.map((a) => <FileThumb key={a.id} a={a} />)}</div>}
+                    {m.attachments?.length > 0 && <div className="sent-files">{m.attachments.map((a) => a.kind === 'video'
+                      ? <div key={a.id} className="vid-wrap"><FileThumb a={a} /><button className="edit-chip" onClick={() => openEditor(a.id)}>✨ Edit</button></div>
+                      : <FileThumb key={a.id} a={a} />)}</div>}
                     {m.content && <div className="bubble">{m.content}</div>}
                   </div>
                 </div>
@@ -380,7 +405,7 @@ export default function App() {
                       : m.working === 'video' ? <div className="img-placeholder"><span className="spinner" /> {m.content || 'Planning the edit…'} {m.progress > 0 && `${Math.round(m.progress * 100)}%`}</div>
                       : m.content ? <div className="markdown"><Suspense fallback={<p style={{ whiteSpace: 'pre-wrap' }}>{m.content}</p>}><Markdown text={m.content} /></Suspense></div>
                       : <div className="typing"><i /><i /><i /></div>}
-                    {m.video && <EditedVideo v={m.video} />}
+                    {m.video && <EditedVideo v={m.video} onEdit={() => openEditor(m.video.id)} />}
                     {!busy && i === messages.length - 1 && !m.working && (
                       <div className="actions">
                         {m.content && !m.video && <CopyButton text={m.content} />}
@@ -459,6 +484,7 @@ export default function App() {
 
       <Suspense fallback={null}>
         {voiceMode && <VoiceMode profile={profile} onTurn={voiceTurn} onClose={() => { abortRef.current?.abort(); setVoiceMode(false); }} />}
+        {editor && <VideoEditor file={editor.file} onClose={() => setEditor(null)} onDone={editorDone} />}
         {settings && (
           <Settings
             profile={profile} memories={memories} user={user} syncing={syncing}
@@ -510,7 +536,7 @@ function GeneratedImage({ src }) {
   );
 }
 
-function EditedVideo({ v }) {
+function EditedVideo({ v, onEdit }) {
   const [url, setUrl] = useState('');
   useEffect(() => {
     let u = '';
@@ -521,7 +547,10 @@ function EditedVideo({ v }) {
   return (
     <div className="gen-image">
       <video src={url} controls playsInline />
-      <a className="secondary small-btn" href={url} download={v.name}>⬇ Download video</a>
+      <div className="btn-row">
+        <a className="secondary small-btn" href={url} download={v.name}>⬇ Download</a>
+        <button className="secondary small-btn" onClick={onEdit}>✨ Edit more</button>
+      </div>
     </div>
   );
 }
