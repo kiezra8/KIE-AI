@@ -29,7 +29,12 @@ export async function readFile(file) {
   const name = file.name || 'file';
   if (file.type.startsWith('image/')) {
     const url = URL.createObjectURL(file);
-    try { const img = await loadImage(url); return { id: uid(), kind: 'image', name, data: toJpeg(img, img.naturalWidth, img.naturalHeight, 1536) }; }
+    try {
+      const img = await loadImage(url), id = uid();
+      // Keep the full-quality original on this device so it can be edited later.
+      if (file.size < 40 * 1024 * 1024) await setItem('file:' + id, file).catch(() => {});
+      return { id, kind: 'image', name, w: img.naturalWidth, h: img.naturalHeight, data: toJpeg(img, img.naturalWidth, img.naturalHeight, 1536) };
+    }
     finally { URL.revokeObjectURL(url); }
   }
   if (file.type === 'application/pdf' || /\.pdf$/i.test(name)) {

@@ -235,6 +235,35 @@ async function image(request, env) {
   return fail("Couldn't create the image right now. Please try again in a minute.", 502);
 }
 
+/** AI photo editing: { image (JPEG/PNG file), prompt } → edited JPEG. Uses FLUX.2 [klein] on Workers AI. */
+async function imageEdit(request, env) {
+  let form; try { form = await request.formData(); } catch { return fail('Bad request'); }
+  const img = form.get('image'), prompt = String(form.get('prompt') || '').trim().slice(0, 1500);
+  if (!img || typeof img === 'string') return fail('Attach a photo to edit');
+  if (!prompt) return fail('Say how to change the photo');
+  if (!env.AI) return fail('Photo editing is not set up', 500);
+  const w = Math.min(2048, Math.max(256, Math.round((+form.get("width") || 1024) / 16) * 16));
+  const h = Math.min(2048, Math.max(256, Math.round((+form.get("height") || 1024) / 16) * 16));
+  const errors = [];
+  for (const model of [env.EDIT_MODEL || '@cf/black-forest-labs/flux-2-klein-9b', '@cf/black-forest-labs/flux-2-klein-4b']) {
+    for (const field of ['input_image_0', 'input_image']) {
+      try {
+        const f = new FormData();
+        f.append('prompt', prompt);
+        f.append(field, new Blob([await img.arrayBuffer()], { type: img.type || 'image/jpeg' }), 'photo.jpg');
+        f.append('width', String(w)); f.append('height', String(h));
+        const r = new Response(f);
+        const out = await env.AI.run(model, { multipart: { body: r.body, contentType: r.headers.get('content-type') } });
+        const b64 = out?.image;
+        if (b64) return new Response(fromBase64(b64.replace(/^data:[^,]+,/, '')), { headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store', 'X-Edit': field } });
+        errors.push(`${model} ${field}: no image`);
+      } catch (e) { errors.push(`${model} ${field}: ${e.message || e}`); }
+    }
+  }
+  console.log('image edit failed:', errors.join(' | '));
+  return fail("Couldn't edit the photo right now. Please try again in a minute.", 502);
+}
+
 function toBase64(bytes) {
   let bin = '';
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -270,5 +299,6 @@ export async function onRequest(context) {
   if (path === '/transcribe' && request.method === 'POST') return transcribe(request, env);
   if (path === '/speech' && request.method === 'POST') return speech(request, env);
   if (path === '/image' && request.method === 'POST') return image(request, env);
+  if (path === '/image-edit' && request.method === 'POST') return imageEdit(request, env);
   return fail('Not found', 404);
 }

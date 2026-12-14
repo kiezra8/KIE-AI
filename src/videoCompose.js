@@ -89,7 +89,7 @@ function roundRect(ctx, x, y, w, h, r) {
 
 export const STICKERS = ['😂', '🔥', '❤️', '😍', '👍', '✨', '🎉', '💯', '😎', '🙏', '😭', '👀', '💚', '⭐', '🤯', '👑'];
 
-function drawOverlay(ctx, W, H, o) {
+export function drawOverlay(ctx, W, H, o) {
   const size = Math.min(W, H) * o.size;
   ctx.save();
   ctx.translate(o.x * W, o.y * H);

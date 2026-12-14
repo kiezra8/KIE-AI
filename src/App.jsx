@@ -14,6 +14,8 @@ const Markdown = lazy(loadMarkdown);
 const VoiceMode = lazy(() => import('./VoiceMode.jsx'));
 const Settings = lazy(() => import('./Settings.jsx'));
 const VideoEditor = lazy(() => import('./VideoEditor.jsx'));
+const PhotoEditor = lazy(() => import('./PhotoEditor.jsx'));
+const photoLib = () => import('./photoEdit.js');
 const videoEdit = () => import('./videoEdit.js');
 
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -41,6 +43,7 @@ export default function App() {
   const [menu, setMenu] = useState(false);         // the + menu
   const [imageMode, setImageMode] = useState(false);
   const [editor, setEditor] = useState(null);      // the video open in the editor: { file }
+  const [photoEditor, setPhotoEditor] = useState(null); // the photo open in the photo editor: { blob }
   const abortRef = useRef(null);
   const endRef = useRef(null);
   const boxRef = useRef(null);
@@ -189,11 +192,53 @@ export default function App() {
     set({ working: 'image' }, false);
     try {
       const blob = await generateImage(prompt, ctrl.signal);
-      set({ working: null, image: await shrinkImage(blob).catch(() => blobToDataUrl(blob)), content: '' }, true);
+      const fid = uid(); await saveBlob(fid, blob).catch(() => {});
+      set({ working: null, image: await shrinkImage(blob).catch(() => blobToDataUrl(blob)), imageFile: fid, content: '' }, true);
     } catch (e) {
       if (e.name === 'AbortError') update(chatId, (c) => ({ ...c, messages: c.messages.filter((m) => m.id !== reply.id) }), true);
       else set({ working: null, error: e.message }, true);
     } finally { setBusy(false); abortRef.current = null; }
+  }
+
+  /** AI photo edit from chat: "put me on a beach", "make it anime"… */
+  async function editPhoto(chatId, history, prompt, source) {
+    setBusy(true); stickRef.current = true;
+    const ctrl = new AbortController(); abortRef.current = ctrl;
+    const { reply, set } = startReply(chatId, history);
+    set({ working: 'image' }, false);
+    try {
+      const { aiEditPhoto } = await photoLib();
+      const blob = await photoBlob(source);
+      const out = await aiEditPhoto(blob, prompt, ctrl.signal);
+      const fid = uid(); await saveBlob(fid, out);
+      set({ working: null, image: await shrinkImage(out, 1536), imageFile: fid, content: '' }, true);
+    } catch (e) {
+      if (e.name === 'AbortError') update(chatId, (c) => ({ ...c, messages: c.messages.filter((m) => m.id !== reply.id) }), true);
+      else set({ working: null, error: e.message }, true);
+    } finally { setBusy(false); abortRef.current = null; }
+  }
+
+  /** The best copy of a photo we have: the full-quality original if it's still on this device. */
+  async function photoBlob({ file, data }) {
+    const b = file && await getVideoFile(file);
+    if (b) return b;
+    if (data) return (await photoLib()).dataUrlToBlob(data);
+    throw new Error('That photo is no longer on this device. Please attach it again.');
+  }
+  async function openPhotoEditor(source) {
+    try { setPhotoEditor({ blob: await photoBlob(source) }); } catch (e) { flash(e.message); }
+  }
+  async function photoDone(blob, summary) {
+    setPhotoEditor(null);
+    const fid = uid(); await saveBlob(fid, blob);
+    const msg = { id: uid(), role: 'assistant', content: `✅ Done: ${summary}`, image: await shrinkImage(blob, 1536), imageFile: fid };
+    const { activeId, chats } = live.current;
+    if (chats.some((c) => c.id === activeId)) update(activeId, (c) => ({ ...c, updated: Date.now(), messages: [...c.messages, msg] }));
+    else {
+      const c = { id: uid(), title: 'Edited photo', created: Date.now(), updated: Date.now(), messages: [msg] };
+      setChats((l) => [c, ...l]); store(c); setActiveId(c.id);
+    }
+    stickRef.current = true;
   }
 
   /** Opens the video editor for a saved video (an attachment or an earlier edit). */
@@ -282,6 +327,14 @@ export default function App() {
     setInput(''); setFiles([]); setImageMode(false); setMenu(false);
     const { id, history } = addUserMessage(text, atts);
     const videos = atts.filter((a) => a.kind === 'video'), video = videos[0];
+    const photo = atts.find((a) => a.kind === 'image');
+    if (text && (photo || !atts.length)) {
+      const { wantsPhotoEdit } = await photoLib();
+      if (photo && wantsPhotoEdit(text)) return editPhoto(id, history, text, { file: photo.id, data: photo.data });
+      // "now make it night": keep editing the picture KIE just made or edited
+      const last = history[history.length - 2];
+      if (!photo && !wantImage && last?.role === 'assistant' && last.image && wantsPhotoEdit(text)) return editPhoto(id, history, text, { file: last.imageFile, data: last.image });
+    }
     if (wantImage && text) return makeImage(id, history, text);
     if (video && text) {
       const [{ EDIT_WORDS }, { REF_WORDS }] = await Promise.all([videoEdit(), import('./videoStyles.js')]);
@@ -405,6 +458,7 @@ export default function App() {
                   <div className="user-col">
                     {m.attachments?.length > 0 && <div className="sent-files">{m.attachments.map((a) => a.kind === 'video'
                       ? <div key={a.id} className="vid-wrap"><FileThumb a={a} /><button className="edit-chip" onClick={() => openEditor(a.id)}>✨ Edit</button></div>
+                      : a.kind === 'image' ? <div key={a.id} className="vid-wrap"><FileThumb a={a} /><button className="edit-chip" onClick={() => openPhotoEditor({ file: a.id, data: a.data })}>✨ Edit</button></div>
                       : <FileThumb key={a.id} a={a} />)}</div>}
                     {m.content && <div className="bubble">{m.content}</div>}
                   </div>
@@ -415,7 +469,7 @@ export default function App() {
                   <div className="answer">
                     {m.error ? <div className="error">⚠️ {m.error}</div>
                       : m.working === 'image' ? <div className="img-placeholder"><span className="spinner" /> Creating your image…</div>
-                      : m.image ? <GeneratedImage src={m.image} />
+                      : m.image ? <>{m.content && <p className="img-caption">{m.content}</p>}<GeneratedImage src={m.image} file={m.imageFile} onEdit={() => openPhotoEditor({ file: m.imageFile, data: m.image })} /></>
                       : m.working === 'video' ? <div className="img-placeholder"><span className="spinner" /> {m.content || 'Planning the edit…'} {m.progress > 0 && `${Math.round(m.progress * 100)}%`}</div>
                       : m.content ? <div className="markdown"><Suspense fallback={<p style={{ whiteSpace: 'pre-wrap' }}>{m.content}</p>}><Markdown text={m.content} /></Suspense></div>
                       : <div className="typing"><i /><i /><i /></div>}
@@ -498,6 +552,7 @@ export default function App() {
       <Suspense fallback={null}>
         {voiceMode && <VoiceMode profile={profile} onTurn={voiceTurn} onClose={() => { abortRef.current?.abort(); setVoiceMode(false); }} />}
         {editor && <VideoEditor file={editor.file} onClose={() => setEditor(null)} onDone={editorDone} />}
+        {photoEditor && <PhotoEditor blob={photoEditor.blob} onClose={() => setPhotoEditor(null)} onDone={photoDone} />}
         {settings && (
           <Settings
             profile={profile} memories={memories} user={user} syncing={syncing}
@@ -538,13 +593,21 @@ function FileThumb({ a }) {
   return <div className="file-chip"><span className="file-ico">{a.kind === 'pdf' ? 'PDF' : 'TXT'}</span><span className="file-name">{a.name}</span></div>;
 }
 
-function GeneratedImage({ src }) {
-  const [big, setBig] = useState(false);
+function GeneratedImage({ src, file, onEdit }) {
+  const [big, setBig] = useState(false), [full, setFull] = useState('');
+  useEffect(() => { // download the full-quality copy when we have it
+    let u = '';
+    if (file) getVideoFile(file).then((b) => { if (b) { u = URL.createObjectURL(b); setFull(u); } });
+    return () => u && URL.revokeObjectURL(u);
+  }, [file]);
   return (
     <div className="gen-image">
       <img src={src} alt="Generated" onClick={() => setBig(true)} />
-      <a className="secondary small-btn" href={src} download={`kie-image-${Date.now()}.jpg`}>⬇ Download</a>
-      {big && <div className="lightbox" onClick={() => setBig(false)}><img src={src} alt="" /></div>}
+      <div className="btn-row">
+        <a className="secondary small-btn" href={full || src} download={`kie-image-${Date.now()}.jpg`}>⬇ Download</a>
+        <button className="secondary small-btn" onClick={onEdit}>✨ Edit</button>
+      </div>
+      {big && <div className="lightbox" onClick={() => setBig(false)}><img src={full || src} alt="" /></div>}
     </div>
   );
 }

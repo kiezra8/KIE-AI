@@ -56,6 +56,14 @@ export async function generateImage(prompt, signal) {
   return res.blob();
 }
 
+/** AI photo edit: photo + instruction → edited photo. */
+export async function editImage(blob, prompt, width, height, signal) {
+  const f = new FormData();
+  f.append('image', blob, 'photo.jpg'); f.append('prompt', prompt); f.append('width', width); f.append('height', height);
+  const res = await check(await fetch('/api/image-edit', { method: 'POST', headers: headers(false), body: f, signal }));
+  return res.blob();
+}
+
 // Questions about programming get a stronger coding model.
 const CODE_RE = /```|\b(code|coding|programm?(ing|er)?|function|bug|debug|error|exception|stack ?trace|script|python|javascript|typescript|java|kotlin|swift|html|css|tailwind|react|vue|next\.?js|node\.?js|express|django|flask|sql|database|api|regex|c\+\+|c#|php|laravel|flutter|dart|golang|rust|compile|syntax|algorithm|git|github|npm|docker|linux|terminal|website)\b/i;
 export const looksLikeCode = (t) => CODE_RE.test(t);
