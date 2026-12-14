@@ -1,0 +1,8 @@
+# Cloudflare Pages settings for KIE AI.
+name = "kie-ai"
+pages_build_output_dir = "dist"
+compatibility_date = "2026-12-01"
+
+# Free image generation with Cloudflare Workers AI (FLUX).
+[ai]
+binding = "AI"

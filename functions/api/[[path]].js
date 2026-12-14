@@ -1,5 +1,5 @@
-/* KIE AI backend: a Cloudflare Pages Function for /api/chat, /api/transcribe (speech → text) and
- * /api/speech (text → natural voice).
+/* KIE AI backend: a Cloudflare Pages Function for /api/chat, /api/transcribe (speech → text),
+ * /api/speech (text → natural voice) and /api/image (image generation).
  *
  * It holds the secret API keys and tries the AI providers in order (Groq → Gemini → OpenRouter → Mistral),
  * moving to the next one automatically when a free limit runs out. Chats themselves are never stored here:
@@ -9,13 +9,14 @@
  *   GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, MISTRAL_API_KEY  (any you have)
  *   ACCESS_CODE  (optional password)
  *   GEMINI_MODEL, GROQ_MODEL, OPENROUTER_MODEL, MISTRAL_MODEL  (optional model overrides)
- *   GEMINI_TTS_MODEL, GROQ_STT_MODEL  (optional voice model overrides)
+ *   GEMINI_TTS_MODEL, GROQ_STT_MODEL, GROQ_CODE_MODEL  (optional model overrides)
+ * Binding: AI (Cloudflare Workers AI, set in wrangler.toml) for free image generation.
  */
 
 const PROVIDERS = [
-  { id: 'groq', name: 'Groq', vision: false, base: 'https://api.groq.com/openai/v1',
+  { id: 'groq', name: 'Groq', vision: true, docs: false, base: 'https://api.groq.com/openai/v1',
     key: 'GROQ_API_KEY', modelVar: 'GROQ_MODEL', model: 'qwen/qwen3.8-27b', extra: {} },
-  { id: 'gemini', name: 'Gemini', vision: true, base: 'https://generativelanguage.googleapis.com/v1beta/openai',
+  { id: 'gemini', name: 'Gemini', vision: true, docs: true, base: 'https://generativelanguage.googleapis.com/v1beta/openai',
     key: 'GEMINI_API_KEY', modelVar: 'GEMINI_MODEL', model: 'gemini-3.5-flash-lite', extra: {} },
   { id: 'openrouter', name: 'OpenRouter', vision: false, base: 'https://openrouter.ai/api/v1',
     key: 'OPENROUTER_API_KEY', modelVar: 'OPENROUTER_MODEL', model: 'meta-llama/llama-3.3-70b-instruct:free', extra: {} },
@@ -36,13 +37,19 @@ function userKeys(request) {
   return out;
 }
 
-function candidates(env, keys, prefer, vision) {
+function candidates(env, keys, { prefer, vision, docs, code }) {
   let list = [...PROVIDERS];
   if (prefer) list.sort((a, b) => (a.id === prefer ? -1 : 0) - (b.id === prefer ? -1 : 0));
-  return list.filter((p) => !vision || p.vision)
-    .map((p) => ({ p, key: keys[p.id] || env[p.key], model: env[p.modelVar] || p.model }))
+  return list.filter((p) => (!vision || p.vision) && (!docs || p.docs))
+    .map((p) => {
+      const c = { p, key: keys[p.id] || env[p.key], model: env[p.modelVar] || p.model, extra: p.extra };
+      // Coding questions: a stronger model on Groq (still fast).
+      if (code && p.id === 'groq') { c.model = env.GROQ_CODE_MODEL || 'openai/gpt-oss-120b'; c.extra = { reasoning_effort: 'low' }; }
+      return c;
+    })
     .filter((c) => c.key);
 }
+const BUSY = 'KIE is very busy right now. Please try again in a minute.';
 
 function shortError(text) {
   try {
@@ -58,10 +65,9 @@ async function chat(request, env) {
   const messages = Array.isArray(body.messages) ? body.messages.slice(-40) : null;
   if (!messages || !messages.length) return fail('No messages');
   const vision = messages.some((m) => Array.isArray(m.content));
-  const cands = candidates(env, userKeys(request), body.prefer, vision);
-  if (!cands.length) {
-    return fail(vision ? 'Images need a Gemini key.' : 'No AI key configured. Add GEMINI_API_KEY or GROQ_API_KEY to .env and run deploy.bat again.', 503);
-  }
+  const docs = vision && messages.some((m) => Array.isArray(m.content) && m.content.some((p) => /^data:application\/pdf/.test(p.image_url?.url || '')));
+  const cands = candidates(env, userKeys(request), { prefer: body.prefer, vision, docs, code: body.task === 'code' });
+  if (!cands.length) return fail("KIE isn't set up yet: no AI key configured.", 503);
 
   const { readable, writable } = new TransformStream();
   const writer = writable.getWriter();
@@ -71,13 +77,13 @@ async function chat(request, env) {
   (async () => {
     const errors = [];
     let answered = false;
-    for (const { p, key, model } of cands) {
+    for (const { p, key, model, extra } of cands) {
       let started = false;
       try {
         const r = await fetch(p.base + '/chat/completions', {
           method: 'POST',
           headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', ...(p.id === 'openrouter' ? { 'X-Title': 'KIE AI' } : {}) },
-          body: JSON.stringify({ model, messages, stream: true, temperature: 0.7, ...p.extra }),
+          body: JSON.stringify({ model, messages, stream: true, temperature: 0.7, ...extra }),
         });
         if (!r.ok) { errors.push(`${p.name}: HTTP ${r.status} ${shortError(await r.text())}`); continue; }
         const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = '';
@@ -95,7 +101,7 @@ async function chat(request, env) {
             if (o.error) throw new Error(shortError(JSON.stringify(o)));
             const piece = o.choices && o.choices[0] && o.choices[0].delta && o.choices[0].delta.content;
             if (piece) {
-              if (!started) { started = true; await emit({ type: 'provider', id: p.id, name: p.name, model }); }
+              if (!started) { started = true; await emit({ type: 'start' }); }
               await emit({ type: 'delta', text: piece });
             }
           }
@@ -103,12 +109,12 @@ async function chat(request, env) {
         if (started) { answered = true; break; }
         errors.push(`${p.name}: empty response`);
       } catch (e) {
-        if (started) { answered = true; await emit({ type: 'error', text: `\n\n[${p.name} connection dropped]` }); break; }
+        if (started) { answered = true; await emit({ type: 'error', text: '\n\n[connection dropped]' }); break; }
         errors.push(`${p.name}: ${e.message || e}`);
       }
     }
     try {
-      if (!answered) await emit({ type: 'error', unavailable: true, text: 'All AI providers are unavailable right now:\n- ' + errors.join('\n- ') });
+      if (!answered) { console.log('all providers failed:', errors.join(' | ')); await emit({ type: 'error', unavailable: true, text: BUSY }); }
       await emit({ type: 'done' });
       await writer.close();
     } catch { /* the browser went away */ }
@@ -133,7 +139,7 @@ async function transcribe(request, env) {
     f.append('response_format', 'json');
     f.append('temperature', '0');
     const r = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', { method: 'POST', headers: { Authorization: `Bearer ${groq}` }, body: f });
-    if (r.ok) return json({ text: ((await r.json()).text || '').trim(), provider: 'Groq' });
+    if (r.ok) return json({ text: ((await r.json()).text || '').trim() });
     errors.push(`Groq: HTTP ${r.status} ${shortError(await r.text())}`);
   }
   const gem = keys.gemini || env.GEMINI_API_KEY;
@@ -146,11 +152,11 @@ async function transcribe(request, env) {
     });
     if (r.ok) {
       const parts = (await r.json()).candidates?.[0]?.content?.parts || [];
-      return json({ text: parts.map((x) => x.text || '').join('').trim(), provider: 'Gemini' });
+      return json({ text: parts.map((x) => x.text || '').join('').trim() });
     }
     errors.push(`Gemini: HTTP ${r.status} ${shortError(await r.text())}`);
   }
-  return fail(errors.join('; ') || 'No speech-to-text key (Groq or Gemini) configured.', 502);
+  console.log('stt failed:', errors.join('; ')); return fail("Couldn't understand the recording. Please try again.", 502);
 }
 
 /* Text → speech: Groq PlayAI/Orpheus if enabled on your Groq account, otherwise Gemini's voices.
@@ -195,7 +201,33 @@ async function speech(request, env) {
       errors.push('Gemini: no audio');
     } else errors.push(`Gemini: HTTP ${r.status} ${shortError(await r.text())}`);
   }
-  return fail(errors.join('; ') || 'No voice key configured.', 502);
+  console.log('tts failed:', errors.join('; ')); return fail('Voice unavailable', 502);
+}
+
+/* Image generation: Cloudflare Workers AI (FLUX, free daily allowance), backup: Pollinations. Returns a JPEG/PNG. */
+async function image(request, env) {
+  let body; try { body = await request.json(); } catch { return fail('Bad request'); }
+  const prompt = String(body.prompt || '').trim().slice(0, 1500);
+  if (!prompt) return fail('Describe the image you want');
+  const errors = [];
+  if (env.AI) {
+    try {
+      const out = await env.AI.run(env.IMAGE_MODEL || '@cf/black-forest-labs/flux-1-schnell', { prompt, steps: 6 });
+      const b64 = out?.image;
+      if (b64) return new Response(fromBase64(b64), { headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store' } });
+      errors.push('workers-ai: no image');
+    } catch (e) { errors.push('workers-ai: ' + (e.message || e)); }
+  } else errors.push('workers-ai: no AI binding');
+  try {
+    const seed = Math.floor(Math.random() * 1e9);
+    const r = await fetch(`https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=1024&height=1024&nologo=true&seed=${seed}`);
+    if (r.ok && (r.headers.get('content-type') || '').startsWith('image/')) {
+      return new Response(r.body, { headers: { 'Content-Type': r.headers.get('content-type'), 'Cache-Control': 'no-store' } });
+    }
+    errors.push('pollinations: HTTP ' + r.status);
+  } catch (e) { errors.push('pollinations: ' + (e.message || e)); }
+  console.log('image failed:', errors.join(' | '));
+  return fail("Couldn't create the image right now. Please try again in a minute.", 502);
 }
 
 function toBase64(bytes) {
@@ -232,5 +264,6 @@ export async function onRequest(context) {
   if (path === '/chat' && request.method === 'POST') return chat(request, env);
   if (path === '/transcribe' && request.method === 'POST') return transcribe(request, env);
   if (path === '/speech' && request.method === 'POST') return speech(request, env);
+  if (path === '/image' && request.method === 'POST') return image(request, env);
   return fail('Not found', 404);
 }

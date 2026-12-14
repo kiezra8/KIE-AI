@@ -24,5 +24,15 @@ function precache() {
 // During `npm run dev`, /api calls go to `npx wrangler pages dev dist` on port 8788 (optional).
 export default defineConfig({
   plugins: [react(), precache()],
+  // Preact is a 4 KB drop-in for React (React is ~45 KB): the app downloads and starts much faster.
+  resolve: {
+    alias: {
+      react: 'preact/compat',
+      'react-dom/client': 'preact/compat/client',
+      'react-dom': 'preact/compat',
+      'react/jsx-runtime': 'preact/jsx-runtime',
+      'react/jsx-dev-runtime': 'preact/jsx-dev-runtime',
+    },
+  },
   server: { proxy: { '/api': 'http://127.0.0.1:8788' } },
 });

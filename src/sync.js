@@ -49,7 +49,12 @@ export async function pushChats(chats) {
   const sb = await client();
   const rows = chats.map((c) => ({
     id: c.id, title: c.title || 'New chat', created_at: iso(c.created), updated_at: iso(c.updated),
-    messages: (c.messages || []).filter((m) => m.content).map(({ id, role, content, provider }) => ({ id, role, content, provider })),
+    // Photos, videos and generated images stay on the device; only their names are backed up (keeps it fast and small).
+    messages: (c.messages || []).filter((m) => m.content || m.image || m.video || m.attachments).map(({ id, role, content, attachments, image, video }) => ({
+      id, role,
+      content: content || (image ? '[Created an image]' : video ? '[Edited video]' : ''),
+      ...(attachments?.length ? { files: attachments.map((a) => a.name) } : {}),
+    })),
     deleted: false,
   }));
   const { error } = await sb.from('chats').upsert(rows, { onConflict: 'user_id,id' });

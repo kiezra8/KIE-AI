@@ -2,8 +2,9 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Icon, I } from './icons.jsx';
 import { CopyButton } from './CopyButton.jsx';
 import { loadChats, saveChat, deleteChat, deleteAllChats, persist } from './db.js';
-import { streamChat, transcribe, NeedsCode } from './api.js';
+import { streamChat, transcribe, generateImage, looksLikeCode, NeedsCode } from './api.js';
 import { loadProfile, saveProfile, loadMemories, saveMemories, loadProfileStamp, buildSystem, learnFrom, DEFAULT_PROFILE } from './profile.js';
+import { readFile, toApiContent, getVideoFile, saveBlob, shrinkImage } from './attachments.js';
 import * as cloud from './sync.js';
 import { Mic, micError, Speaker } from './voice.js';
 
@@ -12,14 +13,11 @@ const loadMarkdown = () => import('./Markdown.jsx');
 const Markdown = lazy(loadMarkdown);
 const VoiceMode = lazy(() => import('./VoiceMode.jsx'));
 const Settings = lazy(() => import('./Settings.jsx'));
+const videoEdit = () => import('./videoEdit.js');
 
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-const SUGGESTIONS = [
-  { title: 'Explain a topic', text: 'Explain how the internet works, in simple words' },
-  { title: 'Write something', text: 'Write a short, friendly message to invite friends to my birthday' },
-  { title: 'Make a plan', text: 'Make me a 4-week plan to learn basic coding' },
-  { title: 'Brainstorm ideas', text: 'Give me 10 small business ideas I can start with little money' },
-];
+const IMAGE_ASK = /\b(generate|create|make|draw|design|paint|render|produce|sketch|imagine)\b[^.?!\n]{0,50}\b(image|picture|photo|pic|drawing|illustration|logo|poster|art|artwork|wallpaper|portrait|icon|cartoon|painting|banner|flyer|avatar)s?\b|^(draw|paint|sketch|imagine)\b/i;
+const blobToDataUrl = (b) => new Promise((r) => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(b); });
 
 export default function App() {
   const [chats, setChats] = useState([]);
@@ -37,11 +35,16 @@ export default function App() {
   const [toast, setToast] = useState('');
   const [user, setUser] = useState(null);          // Supabase account (optional)
   const [syncing, setSyncing] = useState('');      // '' | 'syncing' | 'synced' | error text
+  const [files, setFiles] = useState([]);          // attachments waiting to be sent
+  const [reading, setReading] = useState(0);       // files being prepared
+  const [menu, setMenu] = useState(false);         // the + menu
+  const [imageMode, setImageMode] = useState(false);
   const abortRef = useRef(null);
   const endRef = useRef(null);
   const boxRef = useRef(null);
   const stickRef = useRef(true);
   const dictRef = useRef(null);
+  const pickRef = useRef(null), cameraRef = useRef(null);
   const live = useRef({}); // latest state for callbacks that outlive a render (voice mode)
 
   const chat = chats.find((c) => c.id === activeId);
@@ -97,6 +100,7 @@ export default function App() {
     } catch (e) { setSyncing(e.message); }
   }
   const pushProfileSoon = (p, m) => live.current.user && cloud.pushProfile(p, m).catch((e) => setSyncing(e.message));
+
   useEffect(() => {
     const up = () => setOnline(true), down = () => setOnline(false);
     addEventListener('online', up); addEventListener('offline', down);
@@ -108,7 +112,7 @@ export default function App() {
     el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 200) + 'px';
   }, [input]);
 
-  const flash = (t) => { setToast(t); setTimeout(() => setToast(''), 2500); };
+  const flash = (t) => { setToast(t); setTimeout(() => setToast(''), 2800); };
 
   // Update a chat in memory, and on the device when `save` is true.
   function update(id, fn, save = true) {
@@ -119,24 +123,45 @@ export default function App() {
     });
   }
 
+  /** Adds an empty assistant message and returns helpers to fill it in. */
+  function startReply(chatId, history) {
+    const reply = { id: uid(), role: 'assistant', content: '' };
+    update(chatId, (c) => ({ ...c, messages: [...history, reply] }), false);
+    // Streaming text is drawn at most once per frame, so long answers stay smooth.
+    let queued = null, raf = 0;
+    const set = (patch, save) => {
+      if (!save) {
+        queued = { ...queued, ...patch };
+        if (!raf) raf = requestAnimationFrame(() => { raf = 0; const q = queued; queued = null; applyNow(q, false); });
+        return;
+      }
+      cancelAnimationFrame(raf); raf = 0; queued = null;
+      applyNow(patch, true);
+    };
+    const applyNow = (patch, save) => patch && update(chatId, (c) => ({ ...c, updated: Date.now(), messages: c.messages.map((m) => (m.id === reply.id ? { ...m, ...patch } : m)) }), save);
+    return { reply, set };
+  }
+
   /** Gets an answer for `history` in chat `chatId`. Resolves with { text } or { error }. */
   async function ask(chatId, history, { voice = false, onText, signal } = {}) {
     setBusy(true); stickRef.current = true;
     const ctrl = new AbortController(); abortRef.current = ctrl;
     signal?.addEventListener('abort', () => ctrl.abort());
-    const reply = { id: uid(), role: 'assistant', content: '' };
-    update(chatId, (c) => ({ ...c, messages: [...history, reply] }), false);
-    const setReply = (patch, save) =>
-      update(chatId, (c) => ({ ...c, updated: Date.now(), messages: c.messages.map((m) => (m.id === reply.id ? { ...m, ...patch } : m)) }), save);
+    const { reply, set: setReply } = startReply(chatId, history);
     const { chats, profile, memories } = live.current;
-    const question = history[history.length - 1]?.content || '';
+    const last = history[history.length - 1] || {};
+    const question = last.content || '';
     const system = buildSystem({ profile, memories, chats, chatId, question, voice });
+    // Files are sent in full only for the latest messages; older ones are just mentioned (faster, cheaper).
+    const withFiles = new Set(history.filter((m) => m.attachments?.length).slice(-2).map((m) => m.id));
+    const apiHistory = history.map((m) => ({ role: m.role, content: toApiContent(m, withFiles.has(m.id)) }));
+    const textFiles = (last.attachments || []).some((a) => a.kind === 'text');
     try {
-      const { text, provider } = await streamChat(history, {
-        system, signal: ctrl.signal,
+      const { text } = await streamChat(apiHistory, {
+        system, signal: ctrl.signal, task: looksLikeCode(question) || textFiles ? 'code' : undefined,
         onText: (t) => { setReply({ content: t }, false); onText?.(t); },
       });
-      setReply({ content: text || '(No answer)', provider }, true);
+      setReply({ content: text || '(No answer)' }, true);
       if (profile.memoryOn) remember(question);
       return { text };
     } catch (e) {
@@ -154,6 +179,41 @@ export default function App() {
     } finally { setBusy(false); abortRef.current = null; }
   }
 
+  /** Creates a picture from a description and shows it in the chat. */
+  async function makeImage(chatId, history, prompt) {
+    setBusy(true); stickRef.current = true;
+    const ctrl = new AbortController(); abortRef.current = ctrl;
+    const { reply, set } = startReply(chatId, history);
+    set({ working: 'image' }, false);
+    try {
+      const blob = await generateImage(prompt, ctrl.signal);
+      set({ working: null, image: await shrinkImage(blob).catch(() => blobToDataUrl(blob)), content: '' }, true);
+    } catch (e) {
+      if (e.name === 'AbortError') update(chatId, (c) => ({ ...c, messages: c.messages.filter((m) => m.id !== reply.id) }), true);
+      else set({ working: null, error: e.message }, true);
+    } finally { setBusy(false); abortRef.current = null; }
+  }
+
+  /** Edits an attached video the way you asked (trim / speed / mute), right on this device. */
+  async function editVideo(chatId, history, request, att) {
+    setBusy(true); stickRef.current = true;
+    const { set } = startReply(chatId, history);
+    set({ working: 'video', progress: 0 }, false);
+    try {
+      const file = await getVideoFile(att.id);
+      if (!file) throw new Error('The original video is no longer on this device. Please attach it again.');
+      const { planEdit, renderEdit } = await videoEdit();
+      const plan = await planEdit(request, att.duration);
+      set({ content: `✂️ ${plan.summary}…` }, false);
+      const out = await renderEdit(file, plan, (p) => set({ progress: p }, false));
+      const id = uid();
+      await saveBlob(id, out);
+      set({ working: null, progress: null, content: `✅ ${plan.summary}`, video: { id, type: out.type, name: `kie-edit.${out.type.includes('mp4') ? 'mp4' : 'webm'}` } }, true);
+    } catch (e) {
+      set({ working: null, progress: null, content: '', error: e.message }, true);
+    } finally { setBusy(false); }
+  }
+
   // Quietly learn lasting facts about you from what you said (stored on this device).
   async function remember(text) {
     try {
@@ -163,26 +223,34 @@ export default function App() {
   }
 
   /** Adds your message to the open chat (or a new one) and returns where to answer. */
-  function addUserMessage(text) {
-    const userMsg = { id: uid(), role: 'user', content: text };
+  function addUserMessage(text, attachments = []) {
+    const userMsg = { id: uid(), role: 'user', content: text, ...(attachments.length ? { attachments } : {}) };
     const { chats, activeId } = live.current;
     const current = chats.find((c) => c.id === activeId);
     if (!current) {
-      const c = { id: uid(), title: text.slice(0, 60), created: Date.now(), updated: Date.now(), messages: [userMsg] };
+      const title = (text || attachments[0]?.name || 'New chat').slice(0, 60);
+      const c = { id: uid(), title, created: Date.now(), updated: Date.now(), messages: [userMsg] };
       live.current.chats = [c, ...chats]; live.current.activeId = c.id;
       setChats((list) => [c, ...list]); store(c); setActiveId(c.id);
       return { id: c.id, history: [userMsg] };
     }
-    const history = [...current.messages.filter((m) => !m.error && m.content), userMsg];
+    const history = [...current.messages.filter((m) => !m.error && (m.content || m.image || m.video || m.attachments)), userMsg];
     update(current.id, (c) => ({ ...c, updated: Date.now(), messages: history }));
     return { id: current.id, history };
   }
 
-  function send(text = input) {
+  async function send(text = input) {
     text = text.trim();
-    if (!text || busy) return;
-    setInput('');
-    const { id, history } = addUserMessage(text);
+    if ((!text && !files.length) || busy || reading) return;
+    const atts = files, wantImage = imageMode || (!atts.length && IMAGE_ASK.test(text));
+    setInput(''); setFiles([]); setImageMode(false); setMenu(false);
+    const { id, history } = addUserMessage(text, atts);
+    const video = atts.find((a) => a.kind === 'video');
+    if (wantImage && text) return makeImage(id, history, text);
+    if (video && text) {
+      const { EDIT_WORDS } = await videoEdit();
+      if (EDIT_WORDS.test(text)) return editVideo(id, history, text, video);
+    }
     ask(id, history);
   }
 
@@ -192,7 +260,28 @@ export default function App() {
   function regenerate() {
     if (busy || !chat) return;
     const lastUser = messages.map((m) => m.role).lastIndexOf('user');
-    if (lastUser >= 0) ask(chat.id, messages.slice(0, lastUser + 1));
+    if (lastUser < 0) return;
+    const history = messages.slice(0, lastUser + 1), q = history[lastUser];
+    if (!q.attachments?.length && IMAGE_ASK.test(q.content)) return makeImage(chat.id, history, q.content);
+    ask(chat.id, history);
+  }
+
+  /* ---------- attachments ---------- */
+  async function addFiles(list) {
+    setMenu(false);
+    const picked = [...(list || [])].slice(0, 6);
+    if (!picked.length) return;
+    setReading((n) => n + picked.length);
+    for (const f of picked) {
+      try { const a = await readFile(f); setFiles((x) => [...x, a]); }
+      catch (e) { flash(e.message); }
+      setReading((n) => n - 1);
+    }
+    boxRef.current?.focus();
+  }
+  function onPaste(e) {
+    const imgs = [...(e.clipboardData?.files || [])];
+    if (imgs.length) { e.preventDefault(); addFiles(imgs); }
   }
 
   // 🎤 Dictation: tap to talk, tap again to put the words in the message box.
@@ -219,7 +308,7 @@ export default function App() {
 
   function startVoice() { if (busy) return; Speaker.unlock(); setVoiceMode(true); }
 
-  function newChat() { if (!busy) { setActiveId(null); setSidebar(false); setInput(''); boxRef.current?.focus(); } }
+  function newChat() { if (!busy) { setActiveId(null); setSidebar(false); setInput(''); setFiles([]); boxRef.current?.focus(); } }
   function openChat(id) { if (!busy) { setActiveId(id); setSidebar(false); } }
   async function removeChat(id) {
     if (!confirm('Delete this chat?')) return;
@@ -230,7 +319,7 @@ export default function App() {
   }
 
   const lastAssistant = messages.length && messages[messages.length - 1].role === 'assistant';
-  const greeting = profile.name ? `What can I help with, ${profile.name}?` : 'How can I help you today?';
+  const canSend = (input.trim() || files.length) && !reading;
 
   return (
     <div className="app">
@@ -270,36 +359,36 @@ export default function App() {
           {messages.length === 0 ? (
             <div className="welcome">
               <img src="/logo.png" alt="KIE" className="welcome-logo" />
-              <h1>{greeting}</h1>
-              <div className="suggestions">
-                {SUGGESTIONS.map((s) => (
-                  <button key={s.title} onClick={() => send(s.text)}>
-                    <strong>{s.title}</strong><span>{s.text}</span>
-                  </button>
-                ))}
-              </div>
-              <button className="voice-cta" onClick={startVoice}><Icon d={I.wave} size={18} /> Talk to KIE</button>
+              <h1>{profile.name ? `Welcome, ${profile.name}` : 'Welcome'}</h1>
             </div>
           ) : (
             <div className="messages">
               {messages.map((m, i) => m.role === 'user' ? (
-                <div key={m.id} className="row user"><div className="bubble">{m.content}</div></div>
+                <div key={m.id} className="row user">
+                  <div className="user-col">
+                    {m.attachments?.length > 0 && <div className="sent-files">{m.attachments.map((a) => <FileThumb key={a.id} a={a} />)}</div>}
+                    {m.content && <div className="bubble">{m.content}</div>}
+                  </div>
+                </div>
               ) : (
                 <div key={m.id} className="row assistant">
                   <img className="avatar" src="/logo.png" alt="" />
                   <div className="answer">
                     {m.error ? <div className="error">⚠️ {m.error}</div>
+                      : m.working === 'image' ? <div className="img-placeholder"><span className="spinner" /> Creating your image…</div>
+                      : m.image ? <GeneratedImage src={m.image} />
+                      : m.working === 'video' ? <div className="img-placeholder"><span className="spinner" /> {m.content || 'Planning the edit…'} {m.progress > 0 && `${Math.round(m.progress * 100)}%`}</div>
                       : m.content ? <div className="markdown"><Suspense fallback={<p style={{ whiteSpace: 'pre-wrap' }}>{m.content}</p>}><Markdown text={m.content} /></Suspense></div>
                       : <div className="typing"><i /><i /><i /></div>}
-                    {!busy && i === messages.length - 1 && (
+                    {m.video && <EditedVideo v={m.video} />}
+                    {!busy && i === messages.length - 1 && !m.working && (
                       <div className="actions">
-                        {m.content && <CopyButton text={m.content} />}
-                        {m.content && <button className="icon-btn small" title="Read aloud" onClick={() => { Speaker.unlock(); new Speaker({ style: profile.voiceStyle, voice: profile.voice }).end(m.content); }}><Icon d={I.wave} size={16} /></button>}
-                        <button className="icon-btn small" title="Regenerate" onClick={regenerate}><Icon d={I.retry} size={16} /></button>
-                        {m.provider && <span className="provider">{m.provider}</span>}
+                        {m.content && !m.video && <CopyButton text={m.content} />}
+                        {m.content && !m.video && <button className="icon-btn small" title="Read aloud" onClick={() => { Speaker.unlock(); new Speaker({ style: profile.voiceStyle, voice: profile.voice }).end(m.content); }}><Icon d={I.wave} size={16} /></button>}
+                        {!m.video && <button className="icon-btn small" title="Regenerate" onClick={regenerate}><Icon d={I.retry} size={16} /></button>}
                       </div>
                     )}
-                    {i !== messages.length - 1 && m.content && <div className="actions faint"><CopyButton text={m.content} /></div>}
+                    {i !== messages.length - 1 && m.content && !m.video && <div className="actions faint"><CopyButton text={m.content} /></div>}
                   </div>
                 </div>
               ))}
@@ -312,26 +401,55 @@ export default function App() {
         </section>
 
         <footer className="composer-wrap">
+          <input ref={pickRef} type="file" hidden multiple accept="image/*,video/*,application/pdf,.pdf,.txt,.md,.csv,.json,.js,.jsx,.ts,.tsx,.py,.java,.kt,.c,.cpp,.cs,.go,.rs,.rb,.php,.html,.css,.xml,.yml,.yaml,.sql,.sh,.dart,.swift,.doc,.docx" onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }} />
+          <input ref={cameraRef} type="file" hidden accept="image/*" capture="environment" onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }} />
           <form className="composer" onSubmit={(e) => { e.preventDefault(); send(); }}>
-            <textarea
-              ref={boxRef} rows={1} value={input}
-              placeholder={dictation === 'recording' ? 'Listening… tap ✓ when done' : dictation === 'transcribing' ? 'Writing down what you said…' : 'Message KIE'}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && matchMedia('(pointer: fine)').matches) { e.preventDefault(); send(); }
-              }}
-            />
-            {!busy && (
-              <button type="button" className={`icon-btn mic ${dictation || ''}`} onClick={toggleDictation}
-                title={dictation === 'recording' ? 'Done' : 'Dictate'}>
-                {dictation === 'transcribing' ? <span className="spinner" /> : <Icon d={dictation === 'recording' ? I.check : I.mic} />}
-              </button>
+            {(files.length > 0 || reading > 0 || imageMode) && (
+              <div className="pending-files">
+                {imageMode && <span className="chip-mode"><Icon d={I.image} size={15} /> Create image <button type="button" onClick={() => setImageMode(false)}>×</button></span>}
+                {files.map((a) => (
+                  <div key={a.id} className="pending">
+                    <FileThumb a={a} />
+                    <button type="button" className="remove" title="Remove" onClick={() => setFiles((x) => x.filter((f) => f.id !== a.id))}>×</button>
+                  </div>
+                ))}
+                {reading > 0 && <div className="pending loading"><span className="spinner" /></div>}
+              </div>
             )}
-            {busy
-              ? <button type="button" className="send stop" title="Stop" onClick={() => abortRef.current?.abort()}><Icon d={I.stop} size={16} /></button>
-              : input.trim() || dictation
-                ? <button type="submit" className="send" title="Send" disabled={!input.trim()}><Icon d={I.send} size={18} /></button>
-                : <button type="button" className="send" title="Talk to KIE (voice mode)" onClick={startVoice}><Icon d={I.wave} size={18} /></button>}
+            <div className="composer-row">
+              <div className="plus-wrap">
+                <button type="button" className="icon-btn plus" title="Add photos & files" onClick={() => setMenu((v) => !v)} disabled={busy}><Icon d={I.plus} /></button>
+                {menu && (
+                  <>
+                    <div className="menu-scrim" onClick={() => setMenu(false)} />
+                    <div className="plus-menu">
+                      <button type="button" onClick={() => cameraRef.current.click()}><Icon d={I.camera} size={18} /> Take a photo</button>
+                      <button type="button" onClick={() => pickRef.current.click()}><Icon d={I.clip} size={18} /> Photos, videos & files</button>
+                      <button type="button" onClick={() => { setImageMode(true); setMenu(false); boxRef.current?.focus(); }}><Icon d={I.image} size={18} /> Create an image</button>
+                    </div>
+                  </>
+                )}
+              </div>
+              <textarea
+                ref={boxRef} rows={1} value={input} onPaste={onPaste}
+                placeholder={dictation === 'recording' ? 'Listening… tap ✓ when done' : dictation === 'transcribing' ? 'Writing down what you said…'
+                  : imageMode ? 'Describe the image you want' : files.some((f) => f.kind === 'video') ? 'Ask about the video, or how to edit it' : files.length ? 'Ask about this' : 'Message KIE'}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && matchMedia('(pointer: fine)').matches) { e.preventDefault(); send(); }
+                }}
+              />
+              {!busy && (
+                <button type="button" className={`icon-btn mic ${dictation || ''}`} onClick={toggleDictation} title={dictation === 'recording' ? 'Done' : 'Dictate'}>
+                  {dictation === 'transcribing' ? <span className="spinner" /> : <Icon d={dictation === 'recording' ? I.check : I.mic} />}
+                </button>
+              )}
+              {busy
+                ? <button type="button" className="send stop" title="Stop" onClick={() => abortRef.current?.abort()}><Icon d={I.stop} size={16} /></button>
+                : canSend || dictation
+                  ? <button type="submit" className="send" title="Send" disabled={!canSend}><Icon d={I.send} size={18} /></button>
+                  : <button type="button" className="send" title="Voice chat" onClick={startVoice}><Icon d={I.wave} size={18} /></button>}
+            </div>
           </form>
           <div className="disclaimer">KIE can make mistakes. Check important info.</div>
         </footer>
@@ -370,6 +488,40 @@ export default function App() {
       </Suspense>
 
       {askCode && <CodeDialog onClose={() => setAskCode(false)} onSave={(code) => { localStorage.setItem('kie_code', code); setAskCode(false); regenerate(); }} />}
+    </div>
+  );
+}
+
+/* A small preview of an attached file. */
+function FileThumb({ a }) {
+  if (a.kind === 'image') return <img className="thumb" src={a.data} alt={a.name} />;
+  if (a.kind === 'video') return <div className="thumb video" style={a.poster ? { backgroundImage: `url(${a.poster})` } : undefined}><span>▶</span></div>;
+  return <div className="file-chip"><span className="file-ico">{a.kind === 'pdf' ? 'PDF' : 'TXT'}</span><span className="file-name">{a.name}</span></div>;
+}
+
+function GeneratedImage({ src }) {
+  const [big, setBig] = useState(false);
+  return (
+    <div className="gen-image">
+      <img src={src} alt="Generated" onClick={() => setBig(true)} />
+      <a className="secondary small-btn" href={src} download={`kie-image-${Date.now()}.jpg`}>⬇ Download</a>
+      {big && <div className="lightbox" onClick={() => setBig(false)}><img src={src} alt="" /></div>}
+    </div>
+  );
+}
+
+function EditedVideo({ v }) {
+  const [url, setUrl] = useState('');
+  useEffect(() => {
+    let u = '';
+    getVideoFile(v.id).then((b) => { if (b) { u = URL.createObjectURL(b); setUrl(u); } });
+    return () => u && URL.revokeObjectURL(u);
+  }, [v.id]);
+  if (!url) return <p className="muted">The edited video isn't on this device anymore.</p>;
+  return (
+    <div className="gen-image">
+      <video src={url} controls playsInline />
+      <a className="secondary small-btn" href={url} download={v.name}>⬇ Download video</a>
     </div>
   );
 }

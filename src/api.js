@@ -17,18 +17,20 @@ async function check(res) {
   return res;
 }
 
-/** Streams a reply. Calls onText(fullTextSoFar) as it arrives; resolves with { text, provider }. */
-export async function streamChat(messages, { system, onText = () => {}, signal } = {}) {
+/** Streams a reply. Calls onText(fullTextSoFar) as it arrives; resolves with { text }.
+ *  messages[].content can be text or a list of parts (text + images/documents). task 'code' = coding help. */
+export async function streamChat(messages, { system, onText = () => {}, signal, task } = {}) {
   const res = await check(await fetch('/api/chat', {
     method: 'POST', signal, headers: headers(),
     body: JSON.stringify({
       messages: [...(system ? [{ role: 'system', content: system }] : []), ...messages.map(({ role, content }) => ({ role, content }))],
+      task,
     }),
   }));
 
   const reader = res.body.getReader();
   const dec = new TextDecoder();
-  let buf = '', text = '', provider = '';
+  let buf = '', text = '';
   for (;;) {
     const { value, done } = await reader.read();
     if (done) break;
@@ -38,16 +40,25 @@ export async function streamChat(messages, { system, onText = () => {}, signal }
       const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
       if (!chunk.startsWith('data:')) continue;
       const ev = JSON.parse(chunk.slice(5));
-      if (ev.type === 'provider') provider = ev.name;
-      else if (ev.type === 'delta') { text += ev.text; onText(cleanup(text)); }
+      if (ev.type === 'delta') { text += ev.text; onText(cleanup(text)); }
       else if (ev.type === 'error') {
         if (!text) throw new Error(ev.text);
         text += ev.text; onText(cleanup(text));
       }
     }
   }
-  return { text: cleanup(text), provider };
+  return { text: cleanup(text) };
 }
+
+/** Creates an image from a description. Returns an image Blob. */
+export async function generateImage(prompt, signal) {
+  const res = await check(await fetch('/api/image', { method: 'POST', headers: headers(), body: JSON.stringify({ prompt }), signal }));
+  return res.blob();
+}
+
+// Questions about programming get a stronger coding model.
+const CODE_RE = /```|\b(code|coding|programm?(ing|er)?|function|bug|debug|error|exception|stack ?trace|script|python|javascript|typescript|java|kotlin|swift|html|css|tailwind|react|vue|next\.?js|node\.?js|express|django|flask|sql|database|api|regex|c\+\+|c#|php|laravel|flutter|dart|golang|rust|compile|syntax|algorithm|git|github|npm|docker|linux|terminal|website)\b/i;
+export const looksLikeCode = (t) => CODE_RE.test(t);
 
 /** A whole answer at once (used in the background, e.g. for memory). */
 export const complete = async (messages) => (await streamChat(messages)).text;
