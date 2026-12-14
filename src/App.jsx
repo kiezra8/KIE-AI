@@ -565,7 +565,7 @@ export default function App() {
             onSignIn={async (email, password, create) => {
               if (create) {
                 const r = await cloud.signUp(email, password);
-                if (r.needsConfirm) return 'Check your email and tap the link to confirm, then come back and sign in.';
+                if (r.needsConfirm) return 'CONFIRM';
               } else await cloud.signIn(email, password);
               const u = await cloud.currentUser();
               live.current.user = u; setUser(u);

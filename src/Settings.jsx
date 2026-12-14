@@ -21,7 +21,7 @@ export default function Settings({ profile, memories, user, syncing, onSave, onM
       <div className="modal settings" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head"><h2>Settings</h2><button className="icon-btn" onClick={onClose}><Icon d={I.close} /></button></div>
         <div className="tabs">
-          {[['you', 'You'], ['memory', 'Memory'], ['voice', 'Voice'], ['styles', 'Styles'], ['account', 'Backup'], ['data', 'Data']].map(([id, label]) => (
+          {[['you', 'You'], ['memory', 'Memory'], ['voice', 'Voice'], ['styles', 'Styles'], ['account', 'Account'], ['data', 'Data']].map(([id, label]) => (
             <button key={id} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>{label}</button>
           ))}
         </div>
@@ -71,7 +71,7 @@ export default function Settings({ profile, memories, user, syncing, onSave, onM
           {tab === 'account' && <Account user={user} syncing={syncing} onSignIn={onSignIn} onSignOut={onSignOut} onSyncNow={onSyncNow} />}
 
           {tab === 'data' && <>
-            <p className="muted">🔒 Your chats, profile and memories are stored on this device. If you sign in under <b>Backup</b>, a private copy is also kept in your own cloud database (only your account can read it). They're sent to the AI only as part of your own questions.</p>
+            <p className="muted">🔒 Your chats, profile and memories are stored on this device. If you sign in under <b>Account</b>, a private copy is also kept in your own cloud database (only your account can read it). They're sent to the AI only as part of your own questions.</p>
             <button className="danger" onClick={() => confirm('Delete ALL chats on this device? This cannot be undone.') && onDeleteAllChats()}>Delete all chats</button>
           </>}
         </div>
@@ -84,15 +84,45 @@ export default function Settings({ profile, memories, user, syncing, onSave, onM
 
 /** Sign in to back up chats, profile and memories to the cloud and use them on all your devices. */
 function Account({ user, syncing, onSignIn, onSignOut, onSyncNow }) {
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [msg, setMsg] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [mode, setMode] = useState(localStorage.getItem('kie_has_account') ? 'signin' : 'create'); // create | signin | confirm
+  const [email, setEmail] = useState(localStorage.getItem('kie_pending_email') || '');
+  const [password, setPassword] = useState(''), [password2, setPassword2] = useState(''), [show, setShow] = useState(false);
+  const [msg, setMsg] = useState(''), [busy, setBusy] = useState(false);
+  const cloud = () => import('./sync.js');
 
-  async function go(create) {
-    if (!email.includes('@') || password.length < 6) { setMsg('Enter your email and a password of at least 6 characters.'); return; }
+  function problem(text) {
+    if (text === 'NOT_CONFIRMED') { setMode('confirm'); setMsg('Your email is not confirmed yet.'); return; }
+    if (text === 'ALREADY') { setMode('signin'); setMsg('That email already has an account. Sign in below.'); return; }
+    setMsg(text);
+  }
+
+  async function create() {
+    const e = email.trim();
+    if (!e.includes('@')) return setMsg('Enter your email address.');
+    if (password.length < 6) return setMsg('Choose a password of at least 6 characters.');
+    if (password !== password2) return setMsg("The two passwords don't match.");
     setBusy(true); setMsg('');
-    try { setMsg(await onSignIn(email.trim(), password, create)); } catch (e) { setMsg(e.message); }
+    try {
+      const r = await onSignIn(e, password, true);
+      localStorage.setItem('kie_has_account', '1');
+      if (r === 'CONFIRM') { localStorage.setItem('kie_pending_email', e); setMode('confirm'); setMsg(''); }
+    } catch (err) { problem(err.message); }
+    setBusy(false);
+  }
+
+  async function signIn() {
+    const e = email.trim();
+    if (!e.includes('@') || !password) return setMsg('Enter your email and password.');
+    setBusy(true); setMsg('');
+    try { await onSignIn(e, password, false); localStorage.setItem('kie_has_account', '1'); localStorage.removeItem('kie_pending_email'); }
+    catch (err) { problem(err.message); }
+    setBusy(false);
+  }
+
+  async function resend() {
+    setBusy(true); setMsg('');
+    try { await (await cloud()).resendConfirm(email.trim()); setMsg('📧 Sent again. It can take a minute; check Spam too.'); }
+    catch (err) { problem(err.message); }
     setBusy(false);
   }
 
@@ -105,14 +135,31 @@ function Account({ user, syncing, onSignIn, onSignOut, onSyncNow }) {
       <button className="danger-link" onClick={onSignOut}>Sign out</button>
     </>;
   }
-  return <>
-    <p className="muted">Optional: sign in to back up your chats, profile and memories, and get them on your other devices. Without an account, everything stays on this device only.</p>
-    <label>Email<input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" /></label>
-    <label>Password<input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 6 characters" /></label>
+
+  if (mode === 'confirm') return <div className="acct">
+    <div className="confirm-box">
+      <b>📧 Check your email</b>
+      <p>We sent a link to <b>{email}</b>. Open it and tap <b>Confirm your mail</b>. Look in <b>Spam/Promotions</b> too (it comes from "Supabase Auth").</p>
+      <p>After confirming, come back here and tap the button below.</p>
+    </div>
     {msg && <p className="muted">{msg}</p>}
-    <button className="primary" disabled={busy} onClick={() => go(false)}>{busy ? 'Please wait…' : 'Sign in'}</button>
-    <button className="secondary" disabled={busy} onClick={() => go(true)}>Create account</button>
-  </>;
+    <label>Password<input type={show ? 'text' : 'password'} autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="The password you chose" /></label>
+    <button className="primary" disabled={busy} onClick={signIn}>{busy ? 'Please wait…' : "I've confirmed: sign me in"}</button>
+    <button className="secondary" disabled={busy} onClick={resend}>Send the email again</button>
+    <button className="danger-link" onClick={() => { setMode('create'); setMsg(''); localStorage.removeItem('kie_pending_email'); }}>Use a different email</button>
+  </div>;
+
+  const creating = mode === 'create';
+  return <div className="acct">
+    <p className="muted">{creating ? 'Create a free account to back up your chats, profile and memories, and get them on your other devices.' : 'Sign in to back up your chats and get them on this device.'} Without an account, everything stays on this device only.</p>
+    <label>Email<input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" /></label>
+    <label>Password<input type={show ? 'text' : 'password'} autoComplete={creating ? 'new-password' : 'current-password'} value={password} onChange={(e) => setPassword(e.target.value)} placeholder={creating ? 'Choose a password (6+ characters)' : 'Your password'} /></label>
+    {creating && <label>Type the password again<input type={show ? 'text' : 'password'} autoComplete="new-password" value={password2} onChange={(e) => setPassword2(e.target.value)} placeholder="Same password" /></label>}
+    <label className="switch"><input type="checkbox" checked={show} onChange={(e) => setShow(e.target.checked)} /><span>Show password</span></label>
+    {msg && <p className="acct-msg">{msg}</p>}
+    <button className="primary" disabled={busy} onClick={creating ? create : signIn}>{busy ? 'Please wait…' : creating ? 'Create account' : 'Sign in'}</button>
+    <button className="link-btn" onClick={() => { setMode(creating ? 'signin' : 'create'); setMsg(''); }}>{creating ? 'Already have an account? Sign in' : 'New here? Create an account'}</button>
+  </div>;
 }
 
 /** Your video styles: reference videos + notes that KIE follows when editing. Kept on this device. */

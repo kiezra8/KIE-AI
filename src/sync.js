@@ -21,18 +21,40 @@ export async function currentUser() {
   return data.session?.user || null;
 }
 
+/** Turns Supabase's messages into plain words. */
+export function friendlyAuthError(m = '') {
+  if (/not confirmed/i.test(m)) return 'NOT_CONFIRMED';
+  if (/rate limit|too many|security purposes/i.test(m)) return 'Too many tries or emails in a short time. Please wait a few minutes, then try again.';
+  if (/already (registered|exists)/i.test(m)) return 'ALREADY';
+  if (/invalid login credentials/i.test(m)) return 'Wrong email or password. If you just created the account, confirm your email first.';
+  if (/invalid.*email|email.*invalid|unable to validate email/i.test(m)) return "That email address doesn't look right.";
+  if (/password/i.test(m) && /(weak|short|least|characters)/i.test(m)) return 'Please use a stronger password (at least 6 characters, mixing letters and numbers).';
+  if (/fetch|network|load failed/i.test(m)) return "Can't reach the backup service. Check your internet and try again.";
+  return m || 'Something went wrong. Please try again.';
+}
+
 export async function signIn(email, password) {
   const sb = await client();
   const { data, error } = await sb.auth.signInWithPassword({ email, password });
-  if (error) throw new Error(error.message);
+  if (error) throw new Error(friendlyAuthError(error.message));
   return data.user;
 }
 
+/** Creates an account. Returns { needsConfirm } (true when Supabase sends a confirmation email first). */
 export async function signUp(email, password) {
   const sb = await client();
   const { data, error } = await sb.auth.signUp({ email, password, options: { emailRedirectTo: location.origin } });
-  if (error) throw new Error(error.message);
+  if (error) throw new Error(friendlyAuthError(error.message));
+  // Supabase hides "this email already has an account" by returning a user with no identities.
+  if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) throw new Error('ALREADY');
   return { user: data.user, needsConfirm: !data.session };
+}
+
+/** Sends the confirmation email again. */
+export async function resendConfirm(email) {
+  const sb = await client();
+  const { error } = await sb.auth.resend({ type: 'signup', email, options: { emailRedirectTo: location.origin } });
+  if (error) throw new Error(friendlyAuthError(error.message));
 }
 
 export async function signOut() { const sb = await client(); await sb.auth.signOut(); }
