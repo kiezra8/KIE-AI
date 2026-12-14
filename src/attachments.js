@@ -81,6 +81,22 @@ export async function videoLength(v) {
   return d;
 }
 
+/** Converts any picture the phone can show into a plain JPEG Blob (used for video backgrounds). */
+export async function toJpegBlob(file, max = 1920) {
+  if (/hei[cf]/i.test(file.type) || /\.hei[cf]$/i.test(file.name || '')) {
+    throw new Error("That photo is in HEIC format, which can't be used here. Pick another photo, or take a screenshot of it and use the screenshot.");
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await loadImage(url).catch(() => { throw new Error("That photo can't be opened. Please pick a different one (JPG or PNG works best)."); });
+    const scale = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement('canvas');
+    c.width = Math.round(img.naturalWidth * scale); c.height = Math.round(img.naturalHeight * scale);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    return await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.9));
+  } finally { URL.revokeObjectURL(url); }
+}
+
 /** Re-saves a picture as a lighter JPEG (keeps chats small and fast on the phone). */
 export async function shrinkImage(blob, max = 1024) {
   const url = URL.createObjectURL(blob);

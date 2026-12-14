@@ -1,6 +1,7 @@
 // Builds each frame of an edited video: filters → background replacement → captions (even *behind* the
 // person) → stickers & text. Also makes the little caption sounds. Everything runs on the device.
 import { FxRenderer } from './videoFx.js';
+import { timeline, drawCamera, drawBars, drawFinish } from './videoLook.js';
 
 /* ---------------- person cut-out (for backgrounds and "behind" captions) ---------------- */
 
@@ -117,8 +118,8 @@ export function hitOverlay(overlays, x, y, W, H) {
 export const SOUNDS = [{ id: 'none', name: 'None' }, { id: 'pop', name: 'Pop' }, { id: 'whoosh', name: 'Whoosh' }, { id: 'ding', name: 'Ding' }];
 
 /** Plays a short sound effect (made on the fly, no files needed) into `dest`. */
-export function playSfx(ac, dest, kind) {
-  const t = ac.currentTime, g = ac.createGain();
+export function playSfx(ac, dest, kind, at) {
+  const t = at ?? ac.currentTime, g = ac.createGain();
   g.connect(dest);
   if (kind === 'pop') {
     const o = ac.createOscillator(); o.type = 'sine';
@@ -151,12 +152,15 @@ export class Compositor {
     this.W = W; this.H = H;
     this.out = Object.assign(document.createElement('canvas'), { width: W, height: H });
     this.ctx = this.out.getContext('2d');
+    this.ctx.imageSmoothingQuality = 'high';
     this.fxCanvas = Object.assign(document.createElement('canvas'), { width: W, height: H });
     this.fx = new FxRenderer(this.fxCanvas);
     this.person = Object.assign(document.createElement('canvas'), { width: W, height: H });
     this.pctx = this.person.getContext('2d');
     this.mask = document.createElement('canvas');
     this.mctx = this.mask.getContext('2d');
+    this.tmp = Object.assign(document.createElement('canvas'), { width: W, height: H });
+    this.tctx = this.tmp.getContext('2d');
     this.lastTs = 0;
   }
 
@@ -164,7 +168,8 @@ export class Compositor {
     if (needsPerson(project)) this.seg = await loadSegmenter();
     if (project.bg?.type === 'image' && project.bg.image && project.bg.image !== this.bgBlob) {
       this.bgBlob = project.bg.image;
-      this.bgImg = await createImageBitmap(project.bg.image);
+      try { this.bgImg = await createImageBitmap(project.bg.image); }
+      catch { this.bgImg = null; } // can't read it: the background is blurred instead (see draw)
     }
   }
 
@@ -180,7 +185,7 @@ export class Compositor {
 
     ctx.save();
     ctx.globalCompositeOperation = 'source-over';
-    if (person && bg.type === 'blur') { ctx.filter = 'blur(14px)'; ctx.drawImage(frame, -20, -20, W + 40, H + 40); ctx.filter = 'none'; }
+    if (person && (bg.type === 'blur' || (bg.type === 'image' && !this.bgImg))) { ctx.filter = 'blur(14px)'; ctx.drawImage(frame, -20, -20, W + 40, H + 40); ctx.filter = 'none'; }
     else if (person && bg.type === 'color') { ctx.fillStyle = bg.color || '#16a34a'; ctx.fillRect(0, 0, W, H); }
     else if (person && bg.type === 'image' && this.bgImg) { cover(ctx, this.bgImg, W, H); }
     else ctx.drawImage(frame, 0, 0, W, H);
@@ -188,8 +193,12 @@ export class Compositor {
 
     if (chunk && caps.style === 'behind') drawCaption(ctx, W, H, chunk, t, 'behind');
     if (person && (bg.type !== 'none' || caps?.style === 'behind')) ctx.drawImage(person, 0, 0);
+    const tl = project.end ? timeline(project) : null;
+    if (tl) drawCamera(this, t, project, tl);
+    drawBars(this, project);
     if (chunk && caps.style !== 'behind') drawCaption(ctx, W, H, chunk, t, caps.style);
     for (const o of project.overlays || []) drawOverlay(ctx, W, H, o);
+    if (tl) drawFinish(this, t, project, tl);
     return chunk;
   }
 

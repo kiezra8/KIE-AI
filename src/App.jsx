@@ -217,21 +217,34 @@ export default function App() {
   }
 
   /** Edits an attached video the way you asked (trim / speed / mute), right on this device. */
-  async function editVideo(chatId, history, request, att) {
+  async function editVideo(chatId, history, request, att, refAtt) {
     setBusy(true); stickRef.current = true;
     const { set } = startReply(chatId, history);
     set({ working: 'video', progress: 0 }, false);
+    const say = (t) => set({ content: t }, false);
     try {
       const file = await getVideoFile(att.id);
       if (!file) throw new Error('The original video is no longer on this device. Please attach it again.');
-      const { planEdit, renderEdit, describePlan } = await videoEdit();
-      const plan = await planEdit(request, att.duration);
-      set({ content: `✂️ ${plan.summary}…` }, false);
-      set({ content: `✂️ ${plan.summary}… keep KIE open until it's done` }, false);
+      const [{ renderEdit, describePlan }, st] = await Promise.all([videoEdit(), import('./videoStyles.js')]);
+      const styles = await st.loadStyles();
+      let reference = null;
+      if (refAtt) {
+        const refFile = await getVideoFile(refAtt.id);
+        if (refFile) reference = await st.analyzeReference([refFile], (t) => say(`👀 ${t}`));
+      }
+      // Captions help the AI find parts to cut ("remove where I say…"), so get the words first when they're mentioned.
+      let chunks = null;
+      const wantsWords = /\b(caption|subtitle|words|text|say|says|said|talk|um+|uh+|pause|silence)\w*/i.test(request);
+      if (wantsWords) { say('📝 Listening to the video…'); chunks = await st.makeCaptions(file, att.duration).catch(() => null); }
+      say('✂️ Planning the edit…');
+      const look = await st.planLook({ request, duration: att.duration, styles, reference, transcript: chunks });
+      if (look.captionStyle && !chunks) { say('📝 Making captions…'); chunks = await st.makeCaptions(file, att.duration).catch(() => null); }
+      const plan = st.lookToPlan(look, chunks || []);
+      say(`✂️ ${look.summary}… keep KIE open until it's done`);
       const out = await renderEdit(file, plan, (p) => set({ progress: p }, false));
       const id = uid();
       await saveBlob(id, out);
-      set({ working: null, progress: null, content: `✅ Done: ${describePlan(plan, att.duration)}`, video: { id, type: out.type, name: `kie-edit.${out.type.includes('mp4') ? 'mp4' : 'webm'}` } }, true);
+      set({ working: null, progress: null, content: `✅ Done: ${describePlan(plan, att.duration)}${look.captionStyle && !chunks ? " (I couldn't hear speech for captions)" : ''}`, video: { id, type: out.type, name: `kie-edit.${out.type.includes('mp4') ? 'mp4' : 'webm'}` } }, true);
     } catch (e) {
       set({ working: null, progress: null, content: '', error: e.message }, true);
     } finally { setBusy(false); }
@@ -268,11 +281,12 @@ export default function App() {
     const atts = files, wantImage = imageMode || (!atts.length && IMAGE_ASK.test(text));
     setInput(''); setFiles([]); setImageMode(false); setMenu(false);
     const { id, history } = addUserMessage(text, atts);
-    const video = atts.find((a) => a.kind === 'video');
+    const videos = atts.filter((a) => a.kind === 'video'), video = videos[0];
     if (wantImage && text) return makeImage(id, history, text);
     if (video && text) {
-      const { EDIT_WORDS } = await videoEdit();
-      if (EDIT_WORDS.test(text)) return editVideo(id, history, text, video);
+      const [{ EDIT_WORDS }, { REF_WORDS }] = await Promise.all([videoEdit(), import('./videoStyles.js')]);
+      const ref = videos.length > 1 && REF_WORDS.test(text) ? videos[videos.length - 1] : null;
+      if (EDIT_WORDS.test(text) || ref) return editVideo(id, history, text, video, ref);
     }
     ask(id, history);
   }
@@ -476,7 +490,6 @@ export default function App() {
                   : <button type="button" className="send" title="Voice chat" onClick={startVoice}><Icon d={I.wave} size={18} /></button>}
             </div>
           </form>
-          <div className="disclaimer">KIE can make mistakes. Check important info.</div>
         </footer>
       </main>
 

@@ -2,15 +2,16 @@ import { useEffect, useRef, useState } from 'react';
 import { Icon, I } from './icons.jsx';
 import { FILTERS, ADJUSTMENTS, NO_FX, FxRenderer, fitSize } from './videoFx.js';
 import { renderEdit, describePlan } from './videoEdit.js';
-import { videoLength } from './attachments.js';
+import { videoLength, toJpegBlob } from './attachments.js';
 import { Compositor, CAPTION_STYLES, STICKERS, SOUNDS, chunkWords, extractSpeech, hitOverlay, needsPerson, playSfx } from './videoCompose.js';
-import { transcribeWords } from './api.js';
+import { EFFECTS, TRANSITIONS, timeline, skipTo } from './videoLook.js';
+import { planLook, loadStyles, saveStyles, newStyleId, analyzeReference, makeCaptions } from './videoStyles.js';
 
 const fmt = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
 const SPEEDS = [0.5, 1, 1.5, 2, 3];
 const BG_COLORS = ['#ffffff', '#000000', '#16a34a', '#2563eb', '#ec4899', '#facc15'];
 const TEXT_COLORS = ['#ffffff', '#facc15', '#16a34a', '#ef4444', '#3b82f6', '#000000'];
-const TABS = [['filters', 'Filters'], ['adjust', 'Adjust'], ['trim', 'Trim'], ['bg', 'Background'], ['captions', 'Captions'], ['stickers', 'Stickers & text'], ['sound', 'Sound']];
+const TABS = [['ai', '✨ AI'], ['filters', 'Filters'], ['effects', 'Effects'], ['adjust', 'Adjust'], ['trim', 'Trim'], ['bg', 'Background'], ['captions', 'Captions'], ['stickers', 'Overlays'], ['sound', 'Sound']];
 const uid = () => Math.random().toString(36).slice(2, 9);
 
 /** Snapchat-style video editor. Everything is previewed live and saved on this device. */
@@ -25,13 +26,15 @@ export default function VideoEditor({ file, onClose, onDone }) {
   const [overlays, setOverlays] = useState([]);
   const [selected, setSelected] = useState(null);
   const [music, setMusic] = useState(null), [musicVol, setMusicVol] = useState(0.6);
-  const [tab, setTab] = useState('filters');
+  const [cuts, setCuts] = useState([]), [effects, setEffects] = useState([]), [transition, setTransition] = useState('none');
+  const [tab, setTab] = useState('ai');
+  const [ask, setAsk] = useState(''), [styles, setStyles] = useState([]), [learned, setLearned] = useState(null), [styleName, setStyleName] = useState(''), [note, setNote] = useState('');
   const [thumbs, setThumbs] = useState({});
   const [busy, setBusy] = useState(''); // what's loading right now
   const [progress, setProgress] = useState(null);
   const [error, setError] = useState('');
   const [newText, setNewText] = useState('');
-  const plan = { start, end: end || duration, speed, mute, origVol, fx, bg, captions, overlays, music, musicVol };
+  const plan = { start, end: end || duration, cuts, speed, mute, origVol, fx, effects, transition, bg, captions, overlays, music, musicVol };
   const live = useRef({}); live.current = plan;
   const comp = useRef(null), sfx = useRef({ ac: null, last: null }), musicEl = useRef(null);
 
@@ -64,6 +67,7 @@ export default function VideoEditor({ file, onClose, onDone }) {
         if (v.playbackRate !== p.speed) v.playbackRate = p.speed;
         v.volume = p.mute ? 0 : Math.min(1, p.origVol);
         if (v.currentTime < p.start - 0.05 || v.currentTime > p.end) { v.currentTime = p.start; sfx.current.last = null; if (musicEl.current) musicEl.current.currentTime = 0; }
+        else if (p.cuts.length) { const to = skipTo(v.currentTime, timeline(p)); if (to != null) v.currentTime = to; }
         const chunk = comp.current.draw(v, v.currentTime, p);
         ctx.drawImage(comp.current.out, 0, 0);
         if (chunk && chunk !== sfx.current.last && p.captions.sound !== 'none' && !v.paused) {
@@ -102,20 +106,55 @@ export default function VideoEditor({ file, onClose, onDone }) {
     if (v.paused) { v.play(); musicEl.current?.play().catch(() => {}); } else { v.pause(); musicEl.current?.pause(); }
   }
 
-  async function autoCaptions() {
+  async function autoCaptions(style) {
     setBusy('Listening to the video…'); setError('');
     try {
-      const wav = await extractSpeech(file);
-      const r = await transcribeWords(wav);
-      let words = r.words || [];
-      if (!words.length && r.text) { // no word timings: spread the words evenly
-        const list = r.text.split(/\s+/).filter(Boolean), step = duration / Math.max(1, list.length);
-        words = list.map((w, i) => ({ w, s: i * step, e: (i + 1) * step }));
-      }
-      if (!words.length) throw new Error("I couldn't hear any speech in this video.");
-      setCaptions((c) => ({ ...c, chunks: chunkWords(words) }));
+      const chunks = await makeCaptions(file, duration);
+      setCaptions((c) => ({ ...c, chunks, ...(style ? { style } : {}) }));
+      return chunks;
     } catch (e) { setError(e.message); }
-    setBusy('');
+    finally { setBusy(''); }
+  }
+
+  useEffect(() => { loadStyles().then(setStyles); }, []);
+
+  /** Puts the AI's settings into the editor (you see them live and can still change anything). */
+  async function applyLook(look, { keepTrim } = {}) {
+    if (!keepTrim) { setStart(look.start); setEnd(look.end); setCuts(look.cuts); }
+    setSpeed(look.speed); setMute(look.mute); setFx(look.fx); setEffects(look.effects); setTransition(look.transition);
+    setBg(look.bg); setOverlays(look.overlays); setSelected(null);
+    setCaptions((c) => ({ ...c, sound: look.captionSound, ...(look.captionStyle ? { style: look.captionStyle } : { chunks: [] }) }));
+    if (look.captionStyle && !captions.chunks.length) await autoCaptions(look.captionStyle);
+  }
+
+  async function runAI({ request, style, reference }) {
+    setError('');
+    setBusy(reference ? 'Copying that style…' : style ? `Applying "${style.name}"…` : 'Working on it…');
+    try {
+      const look = await planLook({ request, duration, current: plan, styles: style ? [style] : styles, reference, transcript: captions.chunks });
+      setBusy('');
+      await applyLook(look, { keepTrim: !request });
+      setNote(look.summary);
+    } catch (e) { setError(e.message); }
+    finally { setBusy(''); }
+  }
+
+  async function copyVideo(f) {
+    setError('');
+    try {
+      const ref = await analyzeReference([f], setBusy);
+      setLearned({ ...ref, name: (f.name || 'reference').replace(/\.[^.]+$/, '') });
+      await runAI({ reference: ref, request: 'Make my video look like the reference video.' });
+    } catch (e) { setError(e.message); setBusy(''); }
+  }
+
+  async function saveStyle() {
+    const name = styleName.trim() || learned?.name || 'My style';
+    const s = learned
+      ? { id: newStyleId(), name, notes: '', description: learned.description, posters: learned.posters, created: Date.now() }
+      : { id: newStyleId(), name, notes: '', description: `Settings: ${describePlan(plan, duration)}.`, posters: [], created: Date.now() };
+    const next = [s, ...styles]; setStyles(next); await saveStyles(next);
+    setStyleName(''); setLearned(null); setNote(`Saved "${name}". Find it in Settings → Styles.`);
   }
 
   async function save() {
@@ -124,7 +163,10 @@ export default function VideoEditor({ file, onClose, onDone }) {
     try {
       const out = await renderEdit(file, plan, setProgress);
       onDone(out, describePlan(plan, duration));
-    } catch (e) { setError(e.message); setProgress(null); }
+    } catch (e) {
+      setError(/decod/i.test(e.message) ? "Part of this edit (a photo or the video) couldn't be read by your phone. Try a different background photo, or record the video again in 1080p." : e.message);
+      setProgress(null);
+    }
   }
 
   /* drag stickers/text on the preview */
@@ -172,6 +214,34 @@ export default function VideoEditor({ file, onClose, onDone }) {
           {TABS.map(([id, label]) => <button key={id} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>{label}</button>)}
         </div>
 
+        {tab === 'ai' && (
+          <div className="sliders">
+            <div className="text-add">
+              <textarea rows={2} value={ask} onChange={(e) => setAsk(e.target.value)} placeholder="Describe how you want it… e.g. warm cinematic look, pop captions with a whoosh, slow zoom, cut out 0:05–0:08" />
+              <button className="primary" disabled={!ask.trim() || !!busy || !duration} onClick={() => runAI({ request: ask.trim() })}>Do it</button>
+            </div>
+            {note && <p className="muted small">✨ {note}</p>}
+            {styles.length > 0 && <div className="chip-row"><span className="lbl">My styles:</span>
+              {styles.map((st) => <button key={st.id} disabled={!!busy} onClick={() => runAI({ style: st })}>{st.isDefault ? '⭐ ' : ''}{st.name}</button>)}</div>}
+            <label className="pick wide">🎬 Copy the style of another video
+              <input type="file" accept="video/*" hidden onChange={(e) => { const f = e.target.files[0]; e.target.value = ''; if (f) copyVideo(f); }} /></label>
+            <div className="text-add">
+              <input value={styleName} onChange={(e) => setStyleName(e.target.value)} placeholder={learned ? `Name for "${learned.name}" style` : 'Name this look to reuse it'} maxLength={40} />
+              <button className="primary" onClick={saveStyle} disabled={!!busy}>Save style</button>
+            </div>
+          </div>
+        )}
+
+        {tab === 'effects' && (
+          <div className="sliders">
+            <div className="chip-row"><span className="lbl">Effects:</span>
+              {EFFECTS.map((e) => <button key={e.id} className={effects.includes(e.id) ? 'active' : ''} onClick={() => setEffects((l) => (l.includes(e.id) ? l.filter((x) => x !== e.id) : [...l, e.id]))}>{e.name}</button>)}</div>
+            <div className="chip-row"><span className="lbl">Transitions:</span>
+              {TRANSITIONS.map((t) => <button key={t.id} className={transition === t.id ? 'active' : ''} onClick={() => setTransition(t.id)}>{t.name}</button>)}</div>
+            <p className="muted small">Transitions play at the start, the end, and wherever you cut a part out (Trim tab).</p>
+          </div>
+        )}
+
         {tab === 'filters' && (
           <div className="filter-row">
             {FILTERS.map((f) => (
@@ -201,6 +271,15 @@ export default function VideoEditor({ file, onClose, onDone }) {
               <input type="range" min={0} max={duration} step={0.1} value={start} onChange={(e) => setStart(Math.min(+e.target.value, (end || duration) - 0.3))} /></label>
             <label><span>End<b>{fmt(end || duration)}</b></span>
               <input type="range" min={0} max={duration} step={0.1} value={end || duration} onChange={(e) => setEnd(Math.max(+e.target.value, start + 0.3))} /></label>
+            {cuts.map(([a, b], i) => (
+              <div key={i} className="cut-item">
+                <span>✂️ Cut out {fmt(a)} – {fmt(b)}</span>
+                <input type="range" min={0} max={duration} step={0.1} value={a} onChange={(e) => setCuts((l) => l.map((c, j) => (j === i ? [Math.min(+e.target.value, c[1] - 0.2), c[1]] : c)))} />
+                <input type="range" min={0} max={duration} step={0.1} value={b} onChange={(e) => setCuts((l) => l.map((c, j) => (j === i ? [c[0], Math.max(+e.target.value, c[0] + 0.2)] : c)))} />
+                <button className="danger-link" onClick={() => setCuts((l) => l.filter((_, j) => j !== i))}>Keep this part</button>
+              </div>
+            ))}
+            <button className="outline-btn" onClick={() => { const t = videoRef.current?.currentTime || start; setCuts((l) => [...l, [Math.max(start, t), Math.min(end || duration, t + 2)]]); }}>✂️ Cut out a part (from where it's playing)</button>
             <div className="speed-row">
               <span>Speed</span>
               {SPEEDS.map((s) => <button key={s} className={speed === s ? 'active' : ''} onClick={() => setSpeed(s)}>{s}x</button>)}
@@ -215,7 +294,13 @@ export default function VideoEditor({ file, onClose, onDone }) {
               <button className={bg.type === 'blur' ? 'active' : ''} onClick={() => setBg({ type: 'blur' })}>Blur</button>
               {BG_COLORS.map((c) => <button key={c} className={`swatch ${bg.type === 'color' && bg.color === c ? 'active' : ''}`} style={{ background: c }} onClick={() => setBg({ type: 'color', color: c })} title={c} />)}
               <label className={`pick ${bg.type === 'image' ? 'active' : ''}`}>🖼️ Photo
-                <input type="file" accept="image/*" hidden onChange={(e) => e.target.files[0] && setBg({ type: 'image', image: e.target.files[0] })} /></label>
+                <input type="file" accept="image/*" hidden onChange={async (e) => {
+                  const f = e.target.files[0]; e.target.value = '';
+                  if (!f) return;
+                  setBusy('Preparing the photo…'); setError('');
+                  try { setBg({ type: 'image', image: await toJpegBlob(f) }); } catch (err) { setError(err.message); }
+                  setBusy('');
+                }} /></label>
             </div>
             <p className="muted small">Works best with one person in clear view. The first time, a small AI tool (about 250 KB) is downloaded.</p>
           </div>
@@ -224,7 +309,7 @@ export default function VideoEditor({ file, onClose, onDone }) {
         {tab === 'captions' && (
           <div className="sliders">
             {!captions.chunks.length
-              ? <button className="primary" onClick={autoCaptions} disabled={!!busy}>✨ Make captions from the speech</button>
+              ? <button className="primary" onClick={() => autoCaptions()} disabled={!!busy}>✨ Make captions from the speech</button>
               : <>
                 <div className="chip-row">
                   {CAPTION_STYLES.map((s) => <button key={s.id} className={captions.style === s.id ? 'active' : ''} onClick={() => setCaptions((c) => ({ ...c, style: s.id }))}>{s.name}</button>)}

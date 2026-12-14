@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Icon, I } from './icons.jsx';
 import { VOICES } from './profile.js';
 import { Speaker } from './voice.js';
@@ -21,7 +21,7 @@ export default function Settings({ profile, memories, user, syncing, onSave, onM
       <div className="modal settings" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head"><h2>Settings</h2><button className="icon-btn" onClick={onClose}><Icon d={I.close} /></button></div>
         <div className="tabs">
-          {[['you', 'You'], ['memory', 'Memory'], ['voice', 'Voice'], ['account', 'Backup'], ['data', 'Data']].map(([id, label]) => (
+          {[['you', 'You'], ['memory', 'Memory'], ['voice', 'Voice'], ['styles', 'Styles'], ['account', 'Backup'], ['data', 'Data']].map(([id, label]) => (
             <button key={id} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>{label}</button>
           ))}
         </div>
@@ -65,6 +65,8 @@ export default function Settings({ profile, memories, user, syncing, onSave, onM
             <button className="secondary" onClick={preview}>▶ Hear a sample</button>
             <p className="muted">Tap the <b>voice</b> button next to the message box to talk with KIE hands-free, or 🎤 to dictate a message.</p>
           </>}
+
+          {tab === 'styles' && <StylesTab />}
 
           {tab === 'account' && <Account user={user} syncing={syncing} onSignIn={onSignIn} onSignOut={onSignOut} onSyncNow={onSyncNow} />}
 
@@ -110,5 +112,54 @@ function Account({ user, syncing, onSignIn, onSignOut, onSyncNow }) {
     {msg && <p className="muted">{msg}</p>}
     <button className="primary" disabled={busy} onClick={() => go(false)}>{busy ? 'Please wait…' : 'Sign in'}</button>
     <button className="secondary" disabled={busy} onClick={() => go(true)}>Create account</button>
+  </>;
+}
+
+/** Your video styles: reference videos + notes that KIE follows when editing. Kept on this device. */
+function StylesTab() {
+  const [list, setList] = useState(null), [name, setName] = useState(''), [notes, setNotes] = useState('');
+  const [vids, setVids] = useState([]), [busy, setBusy] = useState(''), [err, setErr] = useState('');
+  const lib = () => import('./videoStyles.js');
+  useEffect(() => { lib().then((m) => m.loadStyles()).then(setList); }, []);
+  const store = async (next) => { setList(next); (await lib()).saveStyles(next); };
+
+  async function add() {
+    if (!name.trim() || (!notes.trim() && !vids.length)) return;
+    setErr('');
+    try {
+      const m = await lib();
+      let learned = { description: '', posters: [] };
+      if (vids.length) learned = await m.analyzeReference(vids, setBusy);
+      const st = { id: m.newStyleId(), name: name.trim(), notes: notes.trim(), description: learned.description, posters: learned.posters, created: Date.now(), isDefault: !list.length };
+      await store([st, ...list]);
+      setName(''); setNotes(''); setVids([]);
+    } catch (e) { setErr(e.message); }
+    setBusy('');
+  }
+  const upd = (id, patch) => store(list.map((s) => (s.id === id ? { ...s, ...patch } : patch.isDefault ? { ...s, isDefault: false } : s)));
+
+  if (!list) return <p className="muted small">Loading…</p>;
+  return <>
+    <p className="muted small">Add reference videos and say how you like your edits. KIE studies them once and follows your style when you say "edit this my way", name a style, or tap it in the editor's ✨ AI tab. Your ⭐ style is used when you don't say how.</p>
+    <div className="style-new">
+      <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Style name, e.g. My vlogs" maxLength={40} />
+      <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="How you want it, e.g. fast, warm colours, big yellow captions, cut the pauses, glitch transitions" />
+      <label className="pick wide">🎬 {vids.length ? `${vids.length} reference video${vids.length > 1 ? 's' : ''} chosen` : 'Add reference videos (up to 3)'}
+        <input type="file" accept="video/*" multiple hidden onChange={(e) => { setVids([...e.target.files].slice(0, 3)); e.target.value = ''; }} /></label>
+      <button className="primary" disabled={!!busy || !name.trim() || (!notes.trim() && !vids.length)} onClick={add}>{busy || 'Save style'}</button>
+      {err && <p className="error-text">{err}</p>}
+    </div>
+    {list.map((s) => (
+      <div key={s.id} className="style-card">
+        <div className="style-head">
+          {s.posters?.map((p, i) => <img key={i} src={p} alt="" />)}
+          <b>{s.name}</b>
+          <button className={s.isDefault ? 'star on' : 'star'} title="Use when I don't say how" onClick={() => upd(s.id, { isDefault: !s.isDefault })}>{s.isDefault ? '⭐' : '☆'}</button>
+          <button className="icon-btn" title="Delete" onClick={() => confirm(`Delete the "${s.name}" style?`) && store(list.filter((x) => x.id !== s.id))}><Icon d={I.trash} /></button>
+        </div>
+        <textarea rows={2} defaultValue={s.notes} placeholder="Your notes for this style" onBlur={(e) => e.target.value !== s.notes && upd(s.id, { notes: e.target.value })} />
+        {s.description && <p className="muted small">What KIE learned: {s.description}</p>}
+      </div>
+    ))}
   </>;
 }

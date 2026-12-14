@@ -1,37 +1,9 @@
 // AI video editing, done entirely on your phone/PC: KIE turns your request ("trim from 0:05 to 0:20,
 // make it brighter with a vintage filter") into an edit plan, then re-records the video with those changes.
-import { complete } from './api.js';
-import { FILTERS, NO_FX, FxRenderer, hasFx, fitSize, describeFx } from './videoFx.js';
+import { NO_FX, hasFx, fitSize, describeFx } from './videoFx.js';
+import { timeline, hasLook, describeLook } from './videoLook.js';
 
-export const EDIT_WORDS = /\b(trim|cut|crop|clip|shorten|speed|faster|slower|slow[- ]?mo|slow motion|mute|silent|no sound|remove (the )?(sound|audio|music)|without (sound|audio)|first \d+|last \d+|from \d|between \d|edit|brighter|brightness|bright|darker|dark|contrast|saturat\w*|sharp\w*|blur|filter|vintage|retro|black and white|b ?& ?w|grayscale|greyscale|sepia|warm\w*|cool\w*|vivid|colou?rs?|vignette|fade|faded|dramatic|glow|noir|golden)\b/i;
-
-/** Asks the AI to turn your words into an edit plan. */
-export async function planEdit(request, duration) {
-  const out = await complete([{ role: 'user', content: `A user wants to edit a video that is ${duration.toFixed(1)} seconds long.
-Their request: "${request}"
-Turn it into an edit plan. Reply with ONLY JSON like:
-{"start": 0, "end": ${duration.toFixed(1)}, "speed": 1, "mute": false, "filter": "none", "brightness": 0, "contrast": 0, "saturation": 0, "warmth": 0, "sharpness": 0, "vignette": 0, "summary": "short description of the edit"}
-- start/end in seconds within 0..${duration.toFixed(1)} (keep the whole video if no trimming is asked)
-- speed between 0.25 and 4 (2 = twice as fast, 0.5 = slow motion)
-- mute true to remove the sound
-- filter: one of ${FILTERS.map((f) => `"${f.id}" (${f.name})`).join(', ')}
-- brightness, contrast, saturation, warmth: -1 to 1 (0 = unchanged; "a bit brighter" = 0.25, "much brighter" = 0.6)
-- sharpness, vignette: 0 to 1
-If the request isn't something these options can do, reply {"error": "what you can't do, in one friendly sentence"}.` }]);
-  const m = out.match(/\{[\s\S]*\}/);
-  if (!m) throw new Error("I couldn't understand that edit. Try: \"trim from 0:05 to 0:20\", \"make it brighter\" or \"add a vintage filter\".");
-  const p = JSON.parse(m[0]);
-  if (p.error) throw new Error(p.error);
-  const num = (v, lo, hi) => Math.min(hi, Math.max(lo, +v || 0));
-  const start = num(p.start, 0, duration);
-  const end = Math.max(start + 0.2, Math.min(duration, +p.end || duration));
-  const fx = {
-    filter: FILTERS.some((f) => f.id === p.filter) ? p.filter : 'none',
-    brightness: num(p.brightness, -1, 1), contrast: num(p.contrast, -1, 1), saturation: num(p.saturation, -1, 1),
-    warmth: num(p.warmth, -1, 1), sharpness: num(p.sharpness, 0, 1), vignette: num(p.vignette, 0, 1),
-  };
-  return { start, end, speed: Math.min(4, Math.max(0.25, +p.speed || 1)), mute: !!p.mute, fx, summary: String(p.summary || 'Edited video') };
-}
+export const EDIT_WORDS = /\b(trim|cut|crop|clip|shorten|speed|faster|slower|slow[- ]?mo|slow motion|mute|silent|no sound|remove (the )?(sound|audio|music)|without (sound|audio)|first \d+|last \d+|from \d|between \d|edit|brighter|brightness|bright|darker|dark|contrast|saturat\w*|sharp\w*|blur|filter|vintage|retro|black and white|b ?& ?w|grayscale|greyscale|sepia|warm\w*|cool\w*|vivid|colou?rs?|vignette|fade|faded|dramatic|glow|noir|golden|style|look|effects?|transitions?|captions?|subtitles?|zoom|glitch|shake|grain|cinematic|sticker|emoji|background|aesthetic|vibe|tiktok|reel|vlog|like my)\b/i;
 
 /** A short description of a plan (for the chat). */
 export function describePlan(plan, duration) {
@@ -45,6 +17,8 @@ export function describePlan(plan, duration) {
   if (plan.captions?.chunks?.length) out.push(`${plan.captions.style === 'behind' ? '"behind me"' : plan.captions.style} captions${plan.captions.sound && plan.captions.sound !== 'none' ? ' with ' + plan.captions.sound + ' sound' : ''}`);
   if (plan.overlays?.length) out.push(`${plan.overlays.length} sticker${plan.overlays.length > 1 ? 's' : ''}/text`);
   if (plan.music) out.push('music added');
+  const look = describeLook(plan);
+  if (look) out.push(look);
   return out.length ? out.join(', ') : 'no changes';
 }
 
@@ -61,7 +35,14 @@ export async function renderEdit(file, plan, onProgress) {
   try { wake = await navigator.wakeLock?.request('screen'); } catch { /* not supported */ }
   try {
     await new Promise((res, rej) => { v.onloadeddata = res; v.onerror = () => rej(new Error("Couldn't open the video")); });
-    const fancy = hasFx(plan.fx) || plan.bg?.type && plan.bg.type !== 'none' || plan.captions?.chunks?.length || plan.overlays?.length;
+    const fancy = hasFx(plan.fx) || hasLook(plan) || plan.bg?.type && plan.bg.type !== 'none' || plan.captions?.chunks?.length || plan.overlays?.length;
+
+    // Best way: frame by frame with the phone's encoder (full quality, never laggy).
+    const ex = await import('./videoExport.js');
+    if (ex.canExport()) {
+      try { return await ex.exportFrames(v, file, plan, fancy, onProgress); }
+      catch (e) { console.log('frame export failed, using recorder', e); v.muted = false; v.pause(); }
+    }
 
     // Sound: original (unless muted) + music + caption sounds, mixed for the recording only.
     ac = new (window.AudioContext || window.webkitAudioContext)();
@@ -78,7 +59,7 @@ export async function renderEdit(file, plan, onProgress) {
     let videoTracks, comp;
     if (fancy) {
       const { Compositor, playSfx } = await import('./videoCompose.js');
-      const [W, H] = fitSize(v.videoWidth, v.videoHeight);
+      const [W, H] = fitSize(v.videoWidth, v.videoHeight, 1920);
       comp = new Compositor(W, H);
       await comp.prepare(plan);
       let on = true, lastChunk = null;
@@ -101,25 +82,31 @@ export async function renderEdit(file, plan, onProgress) {
 
     const mime = ['video/mp4;codecs=avc1,mp4a', 'video/mp4;codecs=avc1', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
       .find((t) => MediaRecorder.isTypeSupported(t)) || '';
-    const rec = new MediaRecorder(new MediaStream([...videoTracks, ...dest.stream.getAudioTracks()]), { mimeType: mime || undefined, videoBitsPerSecond: 5_000_000 });
+    const rec = new MediaRecorder(new MediaStream([...videoTracks, ...dest.stream.getAudioTracks()]), { mimeType: mime || undefined, videoBitsPerSecond: 10_000_000 });
     const parts = [];
     rec.ondataavailable = (e) => e.data.size && parts.push(e.data);
     const stopped = new Promise((r) => (rec.onstop = r));
 
-    await new Promise((res) => { v.onseeked = res; v.currentTime = plan.start; });
+    const tl = timeline(plan);
     v.playbackRate = plan.speed;
-    rec.start(500);
-    await v.play();
-    music?.play().catch(() => {});
-    await new Promise((res) => {
-      const tick = () => {
-        onProgress?.(Math.min(1, (v.currentTime - plan.start) / (plan.end - plan.start)));
-        if (v.currentTime >= plan.end || v.ended) return res();
-        requestAnimationFrame(tick);
-      };
-      tick();
-      v.onended = res;
-    });
+    let started = false;
+    for (const g of tl.segs) {
+      await new Promise((res) => { v.onseeked = res; v.currentTime = g.s; });
+      if (!started) { rec.start(500); started = true; } else rec.resume();
+      await v.play();
+      music?.play().catch(() => {});
+      await new Promise((res) => {
+        const tick = () => {
+          onProgress?.(Math.min(1, (g.o + (v.currentTime - g.s) / plan.speed) / tl.total));
+          if (v.currentTime >= g.e || v.ended) return res();
+          requestAnimationFrame(tick);
+        };
+        tick();
+        v.onended = res;
+      });
+      v.pause(); music?.pause();
+      if (g !== tl.segs[tl.segs.length - 1]) rec.pause();
+    }
     v.pause(); music?.pause(); rec.stop(); await stopped;
     const type = rec.mimeType || mime || 'video/webm';
     return new Blob(parts, { type: type.split(';')[0] });
