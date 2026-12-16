@@ -60,3 +60,17 @@ public/         logo, icons, PWA manifest, offline service worker
 functions/api/  the backend on Cloudflare: keeps your API keys secret and streams answers
 deploy.bat      build + publish to Cloudflare Pages
 ```
+
+## KIE Pilot (Windows)
+
+`desktop/KiePilot.cs` is a small Windows program that lets KIE use the PC by voice or text. It reads the active window through Windows UI Automation, asks `/api/chat` (`task: "pilot"`) for the next step, and uses the mouse and keyboard. The safety rules are in `class Gate`. After changing it, rebuild `public/KIE-Pilot.exe` (people download it from Settings → Phone & PC):
+
+```
+powershell -ExecutionPolicy Bypass -File desktop\build.ps1
+```
+
+It also answers to a name ("Jarvis" unless the user changes it): `class Wake` listens with Windows' own speech recognizer, and only a sentence that seems to start with the name goes to `/api/transcribe`. `t.exe wake` tests this with Windows' voices.
+
+On phones, KIE answers with links (`tel:`, `sms:`, WhatsApp, maps, calendar) that `src/actions.jsx` shows as buttons.
+
+Add `-Test -Out some\folder\t.exe` for a console version: `t.exe gate` checks the safety rules, `t.exe run "..."` does a job and prints each step.

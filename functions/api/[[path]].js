@@ -43,7 +43,7 @@ function candidates(env, keys, { prefer, vision, docs, code }) {
   return list.filter((p) => (!vision || p.vision) && (!docs || p.docs))
     .map((p) => {
       const c = { p, key: keys[p.id] || env[p.key], model: env[p.modelVar] || p.model, extra: p.extra };
-      // Coding questions: a stronger model on Groq (still fast).
+      // Coding questions and KIE Pilot (using the PC): a stronger model on Groq (still fast).
       if (code && p.id === 'groq') { c.model = env.GROQ_CODE_MODEL || 'openai/gpt-oss-120b'; c.extra = { reasoning_effort: 'low' }; }
       return c;
     })
@@ -66,8 +66,14 @@ async function chat(request, env) {
   if (!messages || !messages.length) return fail('No messages');
   const vision = messages.some((m) => Array.isArray(m.content));
   const docs = vision && messages.some((m) => Array.isArray(m.content) && m.content.some((p) => /^data:application\/pdf/.test(p.image_url?.url || '')));
-  const cands = candidates(env, userKeys(request), { prefer: body.prefer, vision, docs, code: body.task === 'code' });
+  const cands = candidates(env, userKeys(request), { prefer: body.prefer, vision, docs, code: body.task === 'code' || body.task === 'pilot' });
   if (!cands.length) return fail("KIE isn't set up yet: no AI key configured.", 503);
+
+  // KIE Pilot asks many small questions quickly. Each model has its own free per-minute limit, so line up several.
+  if (body.task === 'pilot') {
+    const g = cands.findIndex((c) => c.p.id === 'groq');
+    if (g >= 0) cands.splice(g + 1, 0, { ...cands[g], model: 'openai/gpt-oss-20b' }, { ...cands[g], model: env.GROQ_MODEL || cands[g].p.model, extra: {} });
+  }
 
   const { readable, writable } = new TransformStream();
   const writer = writable.getWriter();
@@ -83,7 +89,7 @@ async function chat(request, env) {
         const r = await fetch(p.base + '/chat/completions', {
           method: 'POST',
           headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', ...(p.id === 'openrouter' ? { 'X-Title': 'KIE AI' } : {}) },
-          body: JSON.stringify({ model, messages, stream: true, temperature: 0.7, ...extra }),
+          body: JSON.stringify({ model, messages, stream: true, temperature: body.task === 'pilot' ? 0.1 : 0.7, ...extra }),
         });
         if (!r.ok) { errors.push(`${p.name}: HTTP ${r.status} ${shortError(await r.text())}`); continue; }
         const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = '';

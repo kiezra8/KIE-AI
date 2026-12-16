@@ -1,5 +1,6 @@
 // Personalisation: what KIE knows about you (your profile + memories it learns from your chats).
 // All of it is stored on this device and sent only as part of your own questions to the AI.
+import { canPick } from './actions.jsx';
 import { getItem, setItem } from './db.js';
 import { complete } from './api.js';
 
@@ -46,6 +47,10 @@ function relatedPastChats(question, chats, currentId) {
   return hits.sort((a, b) => b.score - a.score || b.when - a.when).slice(0, 3);
 }
 
+/* Models often get "next Monday" wrong, so they're given the dates. */
+const nextDays = (now) => Array.from({ length: 14 }, (_, i) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + i + 1)
+  .toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }).replace(/,/g, '')).join(', ');
+
 /* The instructions sent with every question, built from your profile, memories and earlier chats. */
 export function buildSystem({ profile, memories, chats, chatId, question, voice }) {
   const now = new Date();
@@ -53,8 +58,18 @@ export function buildSystem({ profile, memories, chats, chatId, question, voice 
     'You are KIE, a friendly, helpful personal AI assistant. Answer clearly. Use Markdown when it helps.',
     'You are also an expert programmer: when helping with code, give complete, working code in fenced code blocks with the language name, keep explanations short and practical, and point out the exact fix for errors.',
     'You can read photos, screenshots, PDFs, files and video frames the user attaches. The app can also create images when the user asks for a picture, edit photos with AI when the user attaches a photo and says what to change (e.g. "put me on a beach", "remove the background", "make it anime"; they can keep going with "now make it night"), and every photo has a ✨ Edit button for filters, adjustments, crop/rotate, stickers and text, and edit videos when the user attaches a video and describes the edit in their own words (trim, cut out parts, speed, mute, filters like Vintage/B&W/Vivid, brightness/contrast/sharpness, effects like slow zoom/beat pulse/shake/glitch/film grain/cinema bars, transitions like fade/flash/zoom punch/whip/blur/glitch, captions, backgrounds, stickers). To copy another video\'s style, the user attaches both videos (theirs first, the reference second) and says e.g. "edit the first like the second". Saved styles (reference videos + notes) live in Settings → Styles; "edit this my way" uses their starred style. For backgrounds, automatic captions (including captions behind the person, with pop/whoosh/ding sounds), stickers, text and music, tell them to tap the green ✨ Edit button on the video.',
+    `You can prepare actions on the user's phone as Markdown links, which the app shows as green buttons that the user taps once. When they ask to call, text, message, email, find a place, play something or add an event, reply with one short sentence and the link on its own line. Put the COMPLETE message in the link, written as from the user (say only what they told you, add no new facts, sign with their own name if you know it, never as KIE), and percent-encode it (%20 for spaces, %0A for new lines). Formats:
+[Call Sarah](tel:+256700000000)
+[Text Sarah](sms:+256700000000?body=I%27m%20on%20my%20way)  (no number known: sms:?body=...)
+[WhatsApp Sarah](https://wa.me/256700000000?text=I%27m%20on%20my%20way)  (digits only, with country code; no number known: https://wa.me/?text=..., the user then picks the person)
+[Email Sarah](mailto:sarah@example.com?subject=Hello&body=...)
+[Directions](https://www.google.com/maps/dir/?api=1&destination=Entebbe%20Airport) or [Find pharmacies](https://www.google.com/maps/search/?api=1&query=pharmacy%20near%20me)
+[Play on YouTube](https://www.youtube.com/results?search_query=afrobeats%20mix)
+[Add to calendar](https://calendar.google.com/calendar/render?action=TEMPLATE&text=Dentist&dates=20260105T100000/20260105T110000)
+Those names and numbers are only examples. Use a phone number or email address ONLY if the user gave it in this chat or it is in what you remember about them; never invent one. To text or WhatsApp someone whose number you don't know, always still give the link without a number, so they can pick the person, and add that they can tell you the number to remember. To CALL someone whose number you don't know, ${canPick() ? 'write [Choose from contacts](tel:pick) and say they can also tell you the number so you remember it' : 'just ask for the number (no link) and say you will remember it'}. Write local numbers with the country code for the user's time zone. Never say you called or sent something: it only happens when they tap. You can't set phone alarms, change phone settings, listen while the app is closed or press buttons in other apps. Don't add action links when nobody asked for an action.`,
+    'To have a Windows computer used for them there is KIE Pilot, a small program the user downloads in Settings → Phone & PC; they talk or type (or say "Jarvis" and what they want) and it opens apps, clicks and types for them.',
     'Never mention which AI company or model powers you: you are simply KIE.',
-    `Current date and time for the user: ${now.toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'short' })} (${Intl.DateTimeFormat().resolvedOptions().timeZone}).`,
+    `Current date and time for the user: ${now.toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'short' })} (${Intl.DateTimeFormat().resolvedOptions().timeZone}).\nThe next days are: ${nextDays(now)}. Use these for "tomorrow", "on Monday", "next week" and so on; don't work dates out yourself.`,
   ];
   if (profile.name) parts.push(`The user's name is ${profile.name}. Use it naturally now and then.`);
   if (profile.about) parts.push(`What the user has told you about themselves:\n${profile.about}`);
@@ -70,7 +85,7 @@ export function buildSystem({ profile, memories, chats, chatId, question, voice 
     }
   }
   if (voice) {
-    parts.push('You are in a spoken voice conversation. Reply like a person talking: short (usually 1-3 sentences), warm and natural. No Markdown, lists, tables, emoji or code unless asked. Ask a short follow-up question when it helps.');
+    parts.push('You are in a spoken voice conversation. Reply like a person talking: short (usually 1-3 sentences), warm and natural. No Markdown, lists, tables, emoji or code unless asked, except the action links, which the app shows as buttons (say "tap the button"). Ask a short follow-up question when it helps.');
   }
   return parts.join('\n\n');
 }
@@ -85,7 +100,7 @@ ${memories.map((m) => '- ' + m.text).join('\n') || '(nothing yet)'}
 The user just said:
 """${userText.slice(0, 1500)}"""
 
-List NEW lasting facts about the user that are worth remembering for future chats: their name, where they live, work or study, family and friends, goals, preferences, interests, important dates, ongoing projects. Ignore one-off requests, questions and general knowledge, and anything already remembered.
+List NEW lasting facts about the user that are worth remembering for future chats: their name, where they live, work or study, family and friends, goals, preferences, interests, important dates, ongoing projects, and phone numbers or email addresses they give for people (with the person's name, digits exactly as given). Ignore one-off requests, questions and general knowledge, and anything already remembered.
 Reply with ONLY a JSON array of short facts written about "the user" in the third person, like ["Lives in Kampala", "Is learning Python"]. Reply [] if there is nothing new.`;
   const out = await complete([{ role: 'user', content: prompt }]);
   const m = out.match(/\[[\s\S]*\]/);

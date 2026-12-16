@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import hljs from 'highlight.js/lib/core';
 import javascript from 'highlight.js/lib/languages/javascript';
@@ -18,6 +18,7 @@ import sql from 'highlight.js/lib/languages/sql';
 import go from 'highlight.js/lib/languages/go';
 import dart from 'highlight.js/lib/languages/dart';
 import { CopyButton } from './CopyButton.jsx';
+import { ActionButton, actionIcon, fixLinks } from './actions.jsx';
 
 Object.entries({ javascript, typescript, python, xml, css, json, bash, java, kotlin, cpp, csharp, php, sql, go, dart })
   .forEach(([name, lang]) => hljs.registerLanguage(name, lang));
@@ -39,8 +40,9 @@ function Code({ className, children, ...rest }) {
     </div>
   );
 }
-const md = { code: Code, pre: ({ children }) => <>{children}</>, a: (p) => <a {...p} target="_blank" rel="noreferrer" /> };
+const md = { code: Code, pre: ({ children }) => <>{children}</>, a: ({ node, ...p }) => (actionIcon(p.href) ? <ActionButton href={p.href}>{p.children}</ActionButton> : <a {...p} target="_blank" rel="noreferrer" />) };
+const safeUrl = (url) => (/^(tel|sms):/i.test(url) ? url : defaultUrlTransform(url));
 
 export default function Markdown({ text }) {
-  return <ReactMarkdown remarkPlugins={[remarkGfm]} components={md}>{text}</ReactMarkdown>;
+  return <ReactMarkdown remarkPlugins={[remarkGfm]} components={md} urlTransform={safeUrl}>{fixLinks(text)}</ReactMarkdown>;
 }

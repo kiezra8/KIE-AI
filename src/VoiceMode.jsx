@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Icon, I } from './icons.jsx';
 import { Mic, listenOnce, micError, Speaker } from './voice.js';
 import { transcribe } from './api.js';
+import { ActionButton, splitActions } from './actions.jsx';
 
 // Things speech recognisers "hear" in silence or noise.
 const NOISE = /^(thank you\.?|thanks for watching!?|you|bye\.?|\.+|,|okay\.?)$/i;
@@ -74,6 +75,7 @@ export default function VoiceMode({ profile, onTurn, onClose }) {
     r.paused = true; r.turn?.abort(); r.speaker?.stop(); r.listen?.abort(); setState('paused');
   }
 
+  const { actions, rest } = splitActions(kie);
   const scale = state === 'listening' || state === 'hearing' ? 1 + level * 0.35 : 1;
   return (
     <div className="voice-mode">
@@ -87,7 +89,9 @@ export default function VoiceMode({ profile, onTurn, onClose }) {
         <div className="voice-state">{error || LABEL[state]}</div>
         <div className="voice-captions">
           {you && <p className="cap-you">{you}</p>}
-          {kie && <p className="cap-kie">{kie.length > 280 ? '…' + kie.slice(-280) : kie}</p>}
+          {rest && <p className="cap-kie">{rest.length > 280 ? '…' + rest.slice(-280) : rest}</p>}
+          {/* Pause while you're on the call or in the other app, so KIE doesn't listen in. */}
+          {actions.length > 0 && <div className="voice-actions">{actions.map((a) => <ActionButton key={a.href + a.label} href={a.href} onUse={() => state !== 'paused' && togglePause()}>{a.label}</ActionButton>)}</div>}
         </div>
       </div>
       <div className="voice-controls">

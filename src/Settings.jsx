@@ -21,7 +21,7 @@ export default function Settings({ profile, memories, user, syncing, onSave, onM
       <div className="modal settings" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head"><h2>Settings</h2><button className="icon-btn" onClick={onClose}><Icon d={I.close} /></button></div>
         <div className="tabs">
-          {[['you', 'You'], ['memory', 'Memory'], ['voice', 'Voice'], ['styles', 'Styles'], ['account', 'Account'], ['data', 'Data']].map(([id, label]) => (
+          {[['you', 'You'], ['memory', 'Memory'], ['voice', 'Voice'], ['styles', 'Styles'], ['pc', 'Phone & PC'], ['account', 'Account'], ['data', 'Data']].map(([id, label]) => (
             <button key={id} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>{label}</button>
           ))}
         </div>
@@ -67,6 +67,8 @@ export default function Settings({ profile, memories, user, syncing, onSave, onM
           </>}
 
           {tab === 'styles' && <StylesTab />}
+
+          {tab === 'pc' && <ComputerTab />}
 
           {tab === 'account' && <Account user={user} syncing={syncing} onSignIn={onSignIn} onSignOut={onSignOut} onSyncNow={onSyncNow} />}
 
@@ -160,6 +162,32 @@ function Account({ user, syncing, onSignIn, onSignOut, onSyncNow }) {
     <button className="primary" disabled={busy} onClick={creating ? create : signIn}>{busy ? 'Please wait…' : creating ? 'Create account' : 'Sign in'}</button>
     <button className="link-btn" onClick={() => { setMode(creating ? 'signin' : 'create'); setMsg(''); }}>{creating ? 'Already have an account? Sign in' : 'New here? Create an account'}</button>
   </div>;
+}
+
+/** KIE Pilot: the small Windows program that lets KIE use your computer (desktop/KiePilot.cs). */
+function ComputerTab() {
+  const pc = /Windows/i.test(navigator.userAgent);
+  const phone = <>
+    <p><b>On your phone</b>, just ask KIE in the chat or by voice, then tap the green button it gives you.</p>
+    <p className="muted"><b>Try:</b> "Call Sarah" · "WhatsApp Mum that I'm on my way" · "Directions to Entebbe Airport" · "Add dentist on Monday at 10 to my calendar"</p>
+  </>;
+  return <>
+    {!pc && phone}
+    <p><b>KIE Pilot</b> uses your Windows computer for you. Say or type what you want, and it opens apps, clicks and types.</p>
+    {pc ? <a className="primary dl-btn" href="/KIE-Pilot.exe" download="KIE-Pilot.exe">⬇ Download KIE Pilot for Windows</a>
+      : <p className="confirm-box">💻 It runs on a Windows computer, not on a phone. Open <b>kie-ai.pages.dev</b> on your PC and come back to this page to download it.</p>}
+    <p className="muted small">It's tiny and needs no installing. Windows may say it doesn't recognise the app: choose <b>More info → Run anyway</b>.</p>
+    <p className="muted"><b>Try:</b> "Open Calculator and work out 48 times 365" · "Search YouTube for Afrobeats mixes" · "Open my Downloads folder" · "What does this page say about prices?"</p>
+    <ul className="muted small pc-list">
+      <li><b>Call it by name:</b> say "Jarvis, open Calculator". Turn this on or off, or pick another name, with the "Jarvis" button.</li>
+      <li>Your PC listens for the name by itself. Only a sentence that seems to start with it is sent online to be understood.</li>
+      <li>You can also press <b>Ctrl+Alt+Space</b> to talk, and <b>Esc</b> to stop.</li>
+      <li>It asks you before things like sending, deleting, paying or installing.</li>
+      <li>It never reads or types passwords, and can't use command windows.</li>
+      <li>While it works, the text in the window you're using is sent to KIE's online AI, so close private things first.</li>
+    </ul>
+    {pc && phone}
+  </>;
 }
 
 /** Your video styles: reference videos + notes that KIE follows when editing. Kept on this device. */
