@@ -11,6 +11,7 @@ import { Mic, micError, Speaker } from './voice.js';
 // Load the bigger parts after the page is already showing, so it opens fast.
 const loadMarkdown = () => import('./Markdown.jsx');
 const Markdown = lazy(loadMarkdown);
+import { openAppRequest } from './openApp.js';
 const VoiceMode = lazy(() => import('./VoiceMode.jsx'));
 const Settings = lazy(() => import('./Settings.jsx'));
 const VideoEditor = lazy(() => import('./VideoEditor.jsx'));
@@ -61,6 +62,10 @@ export default function App() {
       const [c, p, m] = await Promise.all([loadChats(), loadProfile(), loadMemories()]);
       Object.assign(live.current, { chats: c, profile: p, memories: m });
       setChats(c); setProfile(p); setMemories(m);
+      // Opened to talk: from the "Talk" shortcut on the home-screen icon, or the setting on this device.
+      const talk = new URLSearchParams(location.search).has('talk');
+      if (talk) history.replaceState(null, '', '/');
+      if (talk || localStorage.getItem('kie_autotalk')) startVoice();
       // Signed in to cloud backup on this device? Then sync in the background.
       if (cloud.maybeSignedIn()) {
         cloud.onAuthChange((u) => { live.current.user = u; setUser(u); });
@@ -326,6 +331,7 @@ export default function App() {
     const atts = files, wantImage = imageMode || (!atts.length && IMAGE_ASK.test(text));
     setInput(''); setFiles([]); setImageMode(false); setMenu(false);
     const { id, history } = addUserMessage(text, atts);
+    if (!atts.length && !wantImage && quickOpen(id, history, text)) return;
     const videos = atts.filter((a) => a.kind === 'video'), video = videos[0];
     const photo = atts.find((a) => a.kind === 'image');
     if (text && (photo || !atts.length)) {
@@ -344,8 +350,24 @@ export default function App() {
     ask(id, history);
   }
 
+  /** "Open TikTok": opens it at once if the browser allows it (it must be right after a tap), and always gives the button. */
+  function quickOpen(chatId, history, text) {
+    const app = openAppRequest(text, live.current.profile.nick);
+    if (!app) return '';
+    const now = !!navigator.userActivation?.isActive;
+    const content = `${now ? 'Opening it now. If nothing opens, tap the button.' : 'Tap the button.'}\n\n[${app.label}](${app.href})`;
+    startReply(chatId, history).set({ content }, true);
+    if (now) window.open(app.href, '_blank', 'noopener');
+    return content;
+  }
+
   // Voice mode: each thing you say goes into the open chat, and the answer is spoken.
-  const voiceTurn = (text, opts) => { const { id, history } = addUserMessage(text); return ask(id, history, { ...opts, voice: true }); };
+  const voiceTurn = async (text, opts) => {
+    const { id, history } = addUserMessage(text);
+    const said = quickOpen(id, history, text);
+    if (said) return { text: said };
+    return ask(id, history, { ...opts, voice: true });
+  };
 
   function regenerate() {
     if (busy || !chat) return;

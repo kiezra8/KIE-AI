@@ -360,7 +360,7 @@ static class Mic {
   }
 }
 
-/// Listens for its name ("Jarvis") with the speech recognizer built into Windows. Nothing leaves the PC until
+/// Listens for its name ("Ezra") with the speech recognizer built into Windows. Nothing leaves the PC until
 /// it hears the name; then only that one sentence is turned into text online.
 class Wake : IDisposable {
   public const double Alone = 0.80, Start = 0.60;
@@ -368,7 +368,7 @@ class Wake : IDisposable {
   static string FileName { get { return Path.Combine(Dir, "name.txt"); } }   // line 1: on/off, line 2: the name
   public static bool Asked { get { return File.Exists(FileName); } }
   public static void Load(out bool on, out string name) {
-    on = false; name = "Jarvis";
+    on = false; name = "Ezra";
     try { var l = File.ReadAllLines(FileName); on = l[0] == "on"; if (Good(l[1])) name = l[1]; } catch { }
   }
   public static void Save(bool on, string name) { try { Directory.CreateDirectory(Dir); File.WriteAllLines(FileName, new[] { on ? "on" : "off", name }); } catch { } }
@@ -684,7 +684,7 @@ static class Program {
       Console.WriteLine(bad == 0 ? "ALL OK" : bad + " FAILED"); return bad;
     }
     if (a[0] == "wake") {   // Windows' own voices say these; only the ones for KIE may wake it
-      var name = a.Length > 1 ? a[1] : "Jarvis"; int bad = 0;
+      var name = a.Length > 1 ? a[1] : "Ezra"; int bad = 0;
       Action<string, string> af = (t, want) => { var g = Wake.After(t, "Jarvis"); if (g != want) bad++; Console.WriteLine((g == want ? "ok   " : "FAIL ") + "after: " + t + " -> " + (g ?? "(not for KIE)")); };
       af("Jarvis, open Calculator.", "open Calculator"); af("Hey Jervis open my email", "open my email"); af("Jarvis.", ""); af("The service was good.", null); af("I told them about the film where Jarvis talks", null); af("", null);
       var yes = new[] { "{0}", "Hey {0}", "{0}, open calculator", "{0}, search YouTube for music", "Hey {0}, what time is it?", "{0}, stop" };
@@ -787,7 +787,7 @@ class Bar : Form {
   }
   bool Rename(string text) {
     var m = Regex.Match(text, @"^\W*(?:call yourself|your name is(?: now)?|change your name to|i(?:'ll| will| want to)? call you)\s+(.+?)\W*$", RegexOptions.IgnoreCase); if (!m.Success) return false;
-    var n = m.Groups[1].Value; if (!Wake.Good(n)) { status.Text = "Please pick a name of one or two words, at least 3 letters, like Jarvis or Friday."; return true; }
+    var n = m.Groups[1].Value; if (!Wake.Good(n)) { status.Text = "Please pick a name of one or two words, at least 3 letters, like Ezra or Friday."; return true; }
     name = char.ToUpperInvariant(n[0]) + n.Substring(1); earOn = true; Wake.Save(true, name); Ears(); if (wake != null) status.Text = "OK, I'm " + name + ". Say “" + name + "” and what you want."; return true;
   }
   /// It heard its name, or thinks so. The online text must have the name in it too, or it stays quiet.
@@ -860,8 +860,8 @@ static class Program {
       Directory.CreateDirectory(dir); File.WriteAllText(mark, DateTime.Now.ToString("s"));
     }
     if (!Wake.Asked) {
-      var r = MessageBox.Show("Would you like to call KIE by name, like “Jarvis, open Calculator”?\n\nThe microphone stays on while KIE Pilot is open. Your PC listens for the name by itself, and nothing is sent until it thinks it hears it. Then that one sentence is sent to be turned into text. It sometimes mishears other talk as its name.\n\nYou can turn this off or change the name with the “Jarvis” button.", "KIE Pilot", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-      Wake.Save(r == DialogResult.Yes, "Jarvis");
+      var r = MessageBox.Show("Would you like to call KIE by name, like “Ezra, open Calculator”?\n\nThe microphone stays on while KIE Pilot is open. Your PC listens for the name by itself, and nothing is sent until it thinks it hears it. Then that one sentence is sent to be turned into text. It sometimes mishears other talk as its name.\n\nYou can turn this off or change the name with the “Ezra” button.", "KIE Pilot", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+      Wake.Save(r == DialogResult.Yes, "Ezra");
     }
     Apps.Load(); Application.Run(new Bar()); GC.KeepAlive(one);
   }

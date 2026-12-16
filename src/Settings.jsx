@@ -55,6 +55,8 @@ export default function Settings({ profile, memories, user, syncing, onSave, onM
           </>}
 
           {tab === 'voice' && <>
+            <label>What do you want to call KIE?<input value={p.nick || ''} onChange={set('nick')} placeholder="e.g. Ezra" maxLength={20} /></label>
+            <AutoTalk />
             <label>Voice quality
               <select value={p.voiceStyle} onChange={set('voiceStyle')}>
                 <option value="natural">Natural (human-like voice, needs internet)</option>
@@ -165,11 +167,19 @@ function Account({ user, syncing, onSignIn, onSignOut, onSyncNow }) {
 }
 
 /** KIE Pilot: the small Windows program that lets KIE use your computer (desktop/KiePilot.cs). */
+function AutoTalk() {
+  const [on, setOn] = useState(!!localStorage.getItem('kie_autotalk'));
+  const flip = (e) => { setOn(e.target.checked); if (e.target.checked) localStorage.setItem('kie_autotalk', '1'); else localStorage.removeItem('kie_autotalk'); };
+  return <label className="switch"><input type="checkbox" checked={on} onChange={flip} />
+    <span><b>Start listening when I open KIE</b><small>Open the app and just speak, no tapping. Only on this device.</small></span></label>;
+}
+
 function ComputerTab() {
   const pc = /Windows/i.test(navigator.userAgent);
   const phone = <>
     <p><b>On your phone</b>, just ask KIE in the chat or by voice, then tap the green button it gives you.</p>
-    <p className="muted"><b>Try:</b> "Call Sarah" · "WhatsApp Mum that I'm on my way" · "Directions to Entebbe Airport" · "Add dentist on Monday at 10 to my calendar"</p>
+    <p className="muted"><b>Try:</b> "Open TikTok" · "Search YouTube for Afrobeats" · "Open X" · "Call Sarah" · "WhatsApp Mum that I'm on my way" · "Directions to Entebbe Airport" · "Add dentist on Monday at 10 to my calendar"</p>
+    <p className="muted small"><b>Talk to Ezra:</b> in the <b>Voice</b> tab, turn on <b>Start listening when I open KIE</b>. A web app can't hear you while it's closed, so open KIE first, then just speak. You can also change the name there.</p>
   </>;
   return <>
     {!pc && phone}
@@ -179,7 +189,7 @@ function ComputerTab() {
     <p className="muted small">It's tiny and needs no installing. Windows may say it doesn't recognise the app: choose <b>More info → Run anyway</b>.</p>
     <p className="muted"><b>Try:</b> "Open Calculator and work out 48 times 365" · "Search YouTube for Afrobeats mixes" · "Open my Downloads folder" · "What does this page say about prices?"</p>
     <ul className="muted small pc-list">
-      <li><b>Call it by name:</b> say "Jarvis, open Calculator". Turn this on or off, or pick another name, with the "Jarvis" button.</li>
+      <li><b>Call it by name:</b> say "Ezra, open Calculator". Turn this on or off, or pick another name, with the "Ezra" button.</li>
       <li>Your PC listens for the name by itself. Only a sentence that seems to start with it is sent online to be understood.</li>
       <li>You can also press <b>Ctrl+Alt+Space</b> to talk, and <b>Esc</b> to stop.</li>
       <li>It asks you before things like sending, deleting, paying or installing.</li>

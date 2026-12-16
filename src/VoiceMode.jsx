@@ -9,7 +9,7 @@ const NOISE = /^(thank you\.?|thanks for watching!?|you|bye\.?|\.+|,|okay\.?)$/i
 
 const LABEL = {
   starting: 'Starting…', listening: 'Listening', hearing: 'Listening', thinking: 'Thinking…',
-  speaking: 'Tap to interrupt', paused: 'Paused: tap to continue', error: '',
+  speaking: 'Tap to interrupt', paused: 'Paused: tap to continue', tap: 'Tap to start talking', error: '',
 };
 
 /**
@@ -29,6 +29,10 @@ export default function VoiceMode({ profile, onTurn, onClose }) {
     r.close = () => { closed = true; };
     (async () => {
       try { r.mic = await new Mic().open(); } catch (e) { setError(micError(e)); setState('error'); return; }
+      // Started without a tap (KIE opened straight into voice): some browsers keep sound off until one.
+      if (closed) { r.mic.close(); return; }
+      if (r.mic.ctx.state !== 'running') await Promise.race([r.mic.ctx.resume().catch(() => {}), wait(800)]);
+      if (r.mic.ctx.state !== 'running') { setState('tap'); await new Promise((res) => (r.resume = res)); }
       while (!closed) {
         if (r.paused) { await new Promise((res) => (r.resume = res)); continue; }
         // 1. listen
@@ -58,12 +62,17 @@ export default function VoiceMode({ profile, onTurn, onClose }) {
         await done;
       }
     })();
+    // Another app came to the front (a call, TikTok…): stop listening until you tap again.
+    const hidden = () => document.hidden && r.pause?.();
+    document.addEventListener('visibilitychange', hidden);
     return () => {
-      r.close(); r.listen?.abort(); r.turn?.abort(); r.speaker?.stop(); r.mic?.close(); r.resume?.();
+      document.removeEventListener('visibilitychange', hidden); r.close(); r.listen?.abort(); r.turn?.abort(); r.speaker?.stop(); r.mic?.close(); r.resume?.();
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  r.pause = () => { if (!['paused', 'tap', 'starting', 'error'].includes(state)) togglePause(); };
   function tapOrb() {
+    if (state === 'tap') { Speaker.unlock(); r.mic.ctx.resume(); r.resume?.(); r.resume = null; return; }
     if (state === 'speaking' || state === 'thinking') { // interrupt
       r.turn?.abort(); r.speaker?.stop();
     } else if (state === 'paused') {
@@ -95,7 +104,7 @@ export default function VoiceMode({ profile, onTurn, onClose }) {
         </div>
       </div>
       <div className="voice-controls">
-        <button className={`round ${state === 'paused' ? 'on' : ''}`} onClick={togglePause} title={state === 'paused' ? 'Continue' : 'Pause'} disabled={state === 'error' || state === 'starting'}>
+        <button className={`round ${state === 'paused' ? 'on' : ''}`} onClick={togglePause} title={state === 'paused' ? 'Continue' : 'Pause'} disabled={['error', 'starting', 'tap'].includes(state)}>
           <Icon d={state === 'paused' ? I.mic : I.micOff} size={24} />
         </button>
         <button className="round end" onClick={onClose} title="End voice chat"><Icon d={I.close} size={24} /></button>

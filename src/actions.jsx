@@ -1,15 +1,15 @@
 /* Phone actions: KIE writes a link like [Text Sarah](sms:+256700000000?body=Hi) and it becomes a green button.
    Nothing happens until the user taps it, and the phone then shows its own call, message or map screen. */
 
+import { appIcon } from './openApp.js';
+
 const APPS = [
   ['📞', /^tel:/i], ['💬', /^sms:/i], ['✉️', /^mailto:[^?]*\?/i],
   ['🟢', /^https:\/\/(wa\.me|api\.whatsapp\.com)\//i],
   ['📍', /^https:\/\/(www\.google\.com\/maps|maps\.google\.com|maps\.app\.goo\.gl)\b/i],
   ['📅', /^https:\/\/(www\.google\.com\/calendar\/render|calendar\.google\.com\/calendar\/(render|r\/eventedit))\b/i],
-  ['▶️', /^https:\/\/(www\.|m\.)?youtube\.com\/results\b/i],
-  ['🎵', /^https:\/\/open\.spotify\.com\/search\b/i],
 ];
-export const actionIcon = (href = '') => APPS.find(([, re]) => re.test(href))?.[0];
+export const actionIcon = (href = '') => APPS.find(([, re]) => re.test(href))?.[0] || appIcon(href);
 
 // The link may have (one level of) brackets inside it.
 const LINK = /\[([^\]\n]+)\]\(((?:tel:|sms:|mailto:|https:\/\/)(?:[^()\n]|\([^()\n]*\))*)\)/gi;

@@ -69,7 +69,7 @@ deploy.bat      build + publish to Cloudflare Pages
 powershell -ExecutionPolicy Bypass -File desktop\build.ps1
 ```
 
-It also answers to a name ("Jarvis" unless the user changes it): `class Wake` listens with Windows' own speech recognizer, and only a sentence that seems to start with the name goes to `/api/transcribe`. `t.exe wake` tests this with Windows' voices.
+It also answers to a name ("Ezra" unless the user changes it): `class Wake` listens with Windows' own speech recognizer, and only a sentence that seems to start with the name goes to `/api/transcribe`. `t.exe wake` tests this with Windows' voices.
 
 On phones, KIE answers with links (`tel:`, `sms:`, WhatsApp, maps, calendar) that `src/actions.jsx` shows as buttons.
 

@@ -5,6 +5,7 @@ import { getItem, setItem } from './db.js';
 import { complete } from './api.js';
 
 export const DEFAULT_PROFILE = {
+  nick: 'Ezra',        // what you call KIE
   name: '', about: '', style: '',
   memoryOn: true,      // learn facts about you from your chats
   pastChats: true,     // let KIE look at your earlier chats when they're relevant
@@ -65,12 +66,14 @@ export function buildSystem({ profile, memories, chats, chatId, question, voice 
 [Email Sarah](mailto:sarah@example.com?subject=Hello&body=...)
 [Directions](https://www.google.com/maps/dir/?api=1&destination=Entebbe%20Airport) or [Find pharmacies](https://www.google.com/maps/search/?api=1&query=pharmacy%20near%20me)
 [Play on YouTube](https://www.youtube.com/results?search_query=afrobeats%20mix)
+[Open X](https://x.com/), [Search TikTok](https://www.tiktok.com/search?q=dance), [Open Instagram](https://www.instagram.com/), [Open Facebook](https://www.facebook.com/), [Open Spotify](https://open.spotify.com/)
 [Add to calendar](https://calendar.google.com/calendar/render?action=TEMPLATE&text=Dentist&dates=20260105T100000/20260105T110000)
 Those names and numbers are only examples. Use a phone number or email address ONLY if the user gave it in this chat or it is in what you remember about them; never invent one. To text or WhatsApp someone whose number you don't know, always still give the link without a number, so they can pick the person, and add that they can tell you the number to remember. To CALL someone whose number you don't know, ${canPick() ? 'write [Choose from contacts](tel:pick) and say they can also tell you the number so you remember it' : 'just ask for the number (no link) and say you will remember it'}. Write local numbers with the country code for the user's time zone. Never say you called or sent something: it only happens when they tap. You can't set phone alarms, change phone settings, listen while the app is closed or press buttons in other apps. Don't add action links when nobody asked for an action.`,
-    'To have a Windows computer used for them there is KIE Pilot, a small program the user downloads in Settings → Phone & PC; they talk or type (or say "Jarvis" and what they want) and it opens apps, clicks and types for them.',
+    'To have a Windows computer used for them there is KIE Pilot, a small program the user downloads in Settings → Phone & PC; they talk or type (or say "Ezra" and what they want) and it opens apps, clicks and types for them.',
     'Never mention which AI company or model powers you: you are simply KIE.',
     `Current date and time for the user: ${now.toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'short' })} (${Intl.DateTimeFormat().resolvedOptions().timeZone}).\nThe next days are: ${nextDays(now)}. Use these for "tomorrow", "on Monday", "next week" and so on; don't work dates out yourself.`,
   ];
+  if (profile.nick) parts.push(`The user has named you "${profile.nick}" and may call you that. Answer to it, and use it as your name when they ask.`);
   if (profile.name) parts.push(`The user's name is ${profile.name}. Use it naturally now and then.`);
   if (profile.about) parts.push(`What the user has told you about themselves:\n${profile.about}`);
   if (profile.style) parts.push(`How the user wants you to respond:\n${profile.style}`);
